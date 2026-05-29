@@ -1,6 +1,8 @@
 streamlit>=1.28.0
-opencv-python>=4.8.0
-pytesseract>=0.3.10
-pillow>=10.0.0
+yfinance
+pandas
+pandas-ta
+plotly
 ollama>=0.2.0
 numpy>=1.26.0
+pillow>=10.0.0

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-Script de test pour vérifier l'installation de Trading Analyzer
+Script de test pour vérifier l'installation de Trading AI Analyzer PRO
 """
 
 import sys
 
 print("=" * 60)
-print("🧪 Vérification des dépendances Trading Analyzer")
+print("🧪 Vérification des dépendances Trading AI Analyzer PRO")
 print("=" * 60)
 print()
 
@@ -17,12 +17,11 @@ print()
 # Test des imports Python
 dependencies = [
     ("streamlit", "Streamlit"),
-    ("cv2", "OpenCV"),
-    ("pytesseract", "Pytesseract"),
-    ("PIL", "Pillow"),
-    ("ollama", "Ollama"),
-    ("requests", "Requests"),
+    ("yfinance", "yfinance"),
     ("pandas", "Pandas"),
+    ("pandas_ta", "Pandas-TA"),
+    ("plotly", "Plotly"),
+    ("ollama", "Ollama"),
     ("numpy", "NumPy"),
 ]
 
@@ -38,24 +37,6 @@ for module_name, display_name in dependencies:
 
 print()
 
-# Test Tesseract
-print("Vérification de Tesseract OCR :")
-try:
-    import pytesseract
-    result = pytesseract.get_tesseract_version()
-    print(f"  ✅ Tesseract installé : {result}")
-except Exception as e:
-    print(f"  ❌ Tesseract non trouvé ou non configuré")
-    print(f"     Erreur: {e}")
-    print()
-    print("     Solutions :")
-    print("     - Mac: brew install tesseract")
-    print("     - Linux: sudo apt-get install tesseract-ocr")
-    print("     - Windows: Télécharge depuis github.com/UB-Mannheim/tesseract/wiki")
-    all_ok = False
-
-print()
-
 # Test Ollama
 print("Vérification de Ollama :")
 try:
@@ -63,7 +44,7 @@ try:
     print("  ✅ Package Ollama installé")
     print()
     print("  Note: Vérifiez que Ollama est lancé :")
-    print("        ollama run llava:7b")
+    print("        ollama run mistral")
 except Exception as e:
     print(f"  ❌ Ollama non trouvé: {e}")
     all_ok = False
@@ -75,8 +56,8 @@ if all_ok:
     print("✅ Toutes les dépendances sont correctement installées!")
     print()
     print("Prochaines étapes :")
-    print("1. Assurez-vous que Ollama est lancé:")
-    print("   → ollama run llava:7b")
+    print("1. Assurez-vous que Ollama est lancé avec Mistral:")
+    print("   → ollama run mistral")
     print()
     print("2. Lancez l'application:")
     print("   → streamlit run app.py")
@@ -86,8 +67,7 @@ else:
     print()
     print("Solutions :")
     print("1. Réinstallez les packages: pip install -r requirements.txt")
-    print("2. Installez Tesseract OCR (voir guide ci-dessus)")
-    print("3. Installez Ollama depuis ollama.com")
+    print("2. Installez Ollama depuis ollama.com")
     print()
     sys.exit(1)
 
