@@ -12,6 +12,7 @@ from trading_analyzer.data import (
     display_window,
     drop_unclosed_bar,
     fetch_ohlcv,
+    market_gaps,
     normalize_ohlcv,
 )
 
@@ -141,3 +142,21 @@ def test_fetch_network_errors_become_data_error(error: Exception) -> None:
 def test_fetch_unknown_interval() -> None:
     with pytest.raises(ValueError, match="inconnue"):
         fetch_ohlcv("TEST", "3h", downloader=FakeDownloader(pd.DataFrame()))
+
+
+def test_market_gaps_daily_weekend() -> None:
+    # Jeudi, vendredi, lundi : un seul trou, du samedi 00:00 au lundi 00:00.
+    index = pd.DatetimeIndex(["2026-01-01", "2026-01-02", "2026-01-05"])
+    assert market_gaps(index, "1d") == [(pd.Timestamp("2026-01-03"), pd.Timestamp("2026-01-05"))]
+
+
+def test_market_gaps_intraday_night() -> None:
+    # Séance US en 1h : dernière bougie 15:30, reprise le lendemain à 09:30.
+    index = pd.DatetimeIndex(["2026-01-05 14:30", "2026-01-05 15:30", "2026-01-06 09:30", "2026-01-06 10:30"])
+    assert market_gaps(index, "1h") == [(pd.Timestamp("2026-01-05 16:30"), pd.Timestamp("2026-01-06 09:30"))]
+
+
+def test_market_gaps_continuous_market_has_none() -> None:
+    index = pd.date_range("2026-01-01", periods=50, freq="15min", tz="UTC")
+    assert market_gaps(index, "15m") == []
+    assert market_gaps(index[:1], "15m") == []

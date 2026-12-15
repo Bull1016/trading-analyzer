@@ -7,6 +7,7 @@ from trading_analyzer.data.yahoo import (
     display_window,
     drop_unclosed_bar,
     fetch_ohlcv,
+    market_gaps,
     normalize_ohlcv,
 )
 
@@ -17,5 +18,6 @@ __all__ = [
     "display_window",
     "drop_unclosed_bar",
     "fetch_ohlcv",
+    "market_gaps",
     "normalize_ohlcv",
 ]

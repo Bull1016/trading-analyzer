@@ -133,7 +133,9 @@ source venv/bin/activate    # Mac/Linux
 streamlit run app.py
 ```
 
-L'application s'ouvre automatiquement sur **http://localhost:8501**
+L'application s'ouvre automatiquement sur **http://localhost:8501**. Elle n'écoute que sur la machine locale (`server.address = "127.0.0.1"` dans `.streamlit/config.toml`) ; pour l'ouvrir depuis une autre machine du réseau, lancez `streamlit run app.py --server.address 0.0.0.0`.
+
+Le graphique affiche le prix avec les EMA et les bandes de Bollinger, le volume (masqué quand Yahoo ne le fournit pas, comme sur le Forex), le RSI et le MACD. Les heures sont celles de la place de cotation, et les nuits, week-ends et jours fériés sont masqués.
 
 ### Vérifier l'installation
 

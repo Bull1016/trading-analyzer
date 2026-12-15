@@ -26,7 +26,7 @@ from trading_analyzer.config import (
     OLLAMA_MODEL,
     TIMEFRAMES,
 )
-from trading_analyzer.data import DataError, MarketData, display_window, fetch_ohlcv
+from trading_analyzer.data import DataError, MarketData, display_window, fetch_ohlcv, market_gaps
 from trading_analyzer.indicators import add_indicators, find_column, missing_indicators
 from trading_analyzer.llm import Explanation, LLMUnavailableError, build_facts, explain_signal
 from trading_analyzer.signals import Signal, evaluate_signal, synthesize
@@ -54,38 +54,71 @@ def fetch_market_data(symbol: str, interval: str) -> MarketData:
 # ====================
 # VISUALISATION
 # ====================
-def plot_chart(df: pd.DataFrame, title: str) -> go.Figure:
-    """Crée un graphique interactif Plotly (prix, EMA, Bollinger, RSI)."""
+def plot_chart(df: pd.DataFrame, title: str, interval: str) -> go.Figure:
+    """Crée un graphique interactif Plotly : prix, EMA, Bollinger, volume, RSI et MACD.
+
+    Les heures sont affichées dans le fuseau de la place de cotation, et les périodes
+    sans cotation (nuits, week-ends, jours fériés) sont masquées (audit A16, B-17).
+    """
+    x = df.index.tz_localize(None) if isinstance(df.index, pd.DatetimeIndex) and df.index.tz else df.index
+    # Forex et certains indices : Yahoo renvoie un volume nul, le panneau serait vide.
+    has_volume = "Volume" in df.columns and bool((df["Volume"].fillna(0) > 0).any())
+    panels = ["price", *(["volume"] if has_volume else []), "rsi", "macd"]
+    heights = {"price": 0.55, "volume": 0.12, "rsi": 0.15, "macd": 0.18}
+    titles = {"price": f"Graphique {title}", "volume": "Volume", "rsi": "RSI 14", "macd": "MACD 12/26/9"}
+    row = {name: i + 1 for i, name in enumerate(panels)}
+
     fig = make_subplots(
-        rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.03,
-        subplot_titles=(f"Graphique {title}", "RSI"), row_width=[0.2, 0.7],
+        rows=len(panels), cols=1, shared_xaxes=True, vertical_spacing=0.03,
+        subplot_titles=[titles[p] for p in panels], row_heights=[heights[p] for p in panels],
     )
     fig.add_trace(
-        go.Candlestick(x=df.index, open=df["Open"], high=df["High"], low=df["Low"], close=df["Close"], name="Prix"),
+        go.Candlestick(x=x, open=df["Open"], high=df["High"], low=df["Low"], close=df["Close"], name="Prix"),
         row=1, col=1,
     )
     emas = (("EMA_20", "blue", "EMA 20"), ("EMA_50", "orange", "EMA 50"), ("EMA_200", "red", "EMA 200"))
     for col, color, label in emas:
         if col in df.columns:
             line = {"color": color, "width": 1}
-            fig.add_trace(go.Scatter(x=df.index, y=df[col], line=line, name=label), row=1, col=1)
+            fig.add_trace(go.Scatter(x=x, y=df[col], line=line, name=label), row=1, col=1)
 
     bbu, bbl = find_column(df, "BBU_"), find_column(df, "BBL_")
     if bbu and bbl:
         band = {"color": "rgba(173, 216, 230, 0.2)"}
-        fig.add_trace(go.Scatter(x=df.index, y=df[bbu], line=band, name="BB Upper", showlegend=False), row=1, col=1)
+        fig.add_trace(go.Scatter(x=x, y=df[bbu], line=band, name="BB Upper", showlegend=False), row=1, col=1)
         fig.add_trace(
-            go.Scatter(x=df.index, y=df[bbl], line=band, fill="tonexty", name="BB Lower", showlegend=False),
+            go.Scatter(x=x, y=df[bbl], line=band, fill="tonexty", name="BB Lower", showlegend=False),
             row=1, col=1,
         )
 
+    if has_volume:
+        up = df["Close"] >= df["Open"]
+        colors = up.map({True: "rgba(38, 166, 154, 0.6)", False: "rgba(239, 83, 80, 0.6)"}).tolist()
+        fig.add_trace(go.Bar(x=x, y=df["Volume"], marker_color=colors, name="Volume", showlegend=False),
+                      row=row["volume"], col=1)
+
     if "RSI_14" in df.columns:
         rsi_line = {"color": "purple", "width": 1}
-        fig.add_trace(go.Scatter(x=df.index, y=df["RSI_14"], line=rsi_line, name="RSI"), row=2, col=1)
-        fig.add_hline(y=70, line_dash="dash", line_color="red", row=2, col=1)
-        fig.add_hline(y=30, line_dash="dash", line_color="green", row=2, col=1)
+        fig.add_trace(go.Scatter(x=x, y=df["RSI_14"], line=rsi_line, name="RSI"), row=row["rsi"], col=1)
+        fig.add_hline(y=70, line_dash="dash", line_color="red", row=row["rsi"], col=1)
+        fig.add_hline(y=30, line_dash="dash", line_color="green", row=row["rsi"], col=1)
 
-    fig.update_layout(height=800, xaxis_rangeslider_visible=False, template="plotly_dark")
+    macd, macd_signal, macd_hist = find_column(df, "MACD_"), find_column(df, "MACDs_"), find_column(df, "MACDh_")
+    if macd_hist:
+        hist_colors = (df[macd_hist] >= 0).map({True: "rgba(38, 166, 154, 0.6)", False: "rgba(239, 83, 80, 0.6)"})
+        fig.add_trace(go.Bar(x=x, y=df[macd_hist], marker_color=hist_colors.tolist(), name="Histogramme MACD",
+                             showlegend=False), row=row["macd"], col=1)
+    if macd:
+        fig.add_trace(go.Scatter(x=x, y=df[macd], line={"color": "deepskyblue", "width": 1}, name="MACD"),
+                      row=row["macd"], col=1)
+    if macd_signal:
+        fig.add_trace(go.Scatter(x=x, y=df[macd_signal], line={"color": "orange", "width": 1}, name="Signal MACD"),
+                      row=row["macd"], col=1)
+
+    if isinstance(x, pd.DatetimeIndex):
+        breaks = [{"bounds": [start, end]} for start, end in market_gaps(x, interval)]
+        fig.update_xaxes(rangebreaks=breaks)
+    fig.update_layout(height=950 if has_volume else 850, xaxis_rangeslider_visible=False, template="plotly_dark")
     return fig
 
 
@@ -253,7 +286,7 @@ def render_timeframe(tf: str, res: dict[str, Any], asset_name: str) -> None:
     render_signal(res["signal"])
 
     st.subheader(f"Graphique {tf}")
-    st.plotly_chart(plot_chart(display_window(df, tf), asset_name), width="stretch")
+    st.plotly_chart(plot_chart(display_window(df, tf), asset_name, tf), width="stretch")
 
     col1, col2 = st.columns([1, 1])
     with col1:

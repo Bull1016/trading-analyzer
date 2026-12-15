@@ -40,6 +40,14 @@ class FakeYahoo:
         return as_yfinance(df, symbol)
 
 
+class WeekdayYahoo(FakeYahoo):
+    """Comme FakeYahoo, sans les week-ends : marché fermé samedi et dimanche."""
+
+    def __call__(self, symbol: str, *, interval: str, **kwargs: Any) -> pd.DataFrame:
+        df = super().__call__(symbol, interval=interval, **kwargs)
+        return df[df.index.day_of_week < 5]
+
+
 class FakeOllama:
     """Recopie le signal calculé lu dans le prompt, ou répond `forced_signal` s'il est donné."""
 
@@ -177,3 +185,44 @@ def test_journal_failure_is_a_warning_not_a_crash(monkeypatch: pytest.MonkeyPatc
 
     assert sum("Signal calculé" in h.value for h in at.subheader) == 3
     assert any("non enregistrée dans le journal" in w.value for w in at.warning)
+
+
+def _chart_specs(at: AppTest) -> list[dict[str, Any]]:
+    return [json.loads(el.proto.spec) for el in at.get("plotly_chart")]
+
+
+def test_chart_plots_volume_rsi_and_macd(monkeypatch: pytest.MonkeyPatch) -> None:
+    at = _run_app(monkeypatch, FakeYahoo(), FakeOllama())
+    _click_analyze(at)
+
+    spec = _chart_specs(at)[0]
+    names = {trace.get("name") for trace in spec["data"]}
+    assert {"Prix", "Volume", "RSI", "MACD", "Signal MACD", "Histogramme MACD"} <= names
+    # Marché continu : aucune période masquée.
+    assert not spec["layout"]["xaxis"].get("rangebreaks")
+
+
+def test_chart_hides_closed_market_periods(monkeypatch: pytest.MonkeyPatch) -> None:
+    at = _run_app(monkeypatch, WeekdayYahoo(), FakeOllama())
+    _click_analyze(at)
+
+    daily = _chart_specs(at)[0]  # premier onglet : 1d
+    breaks = daily["layout"]["xaxis"]["rangebreaks"]
+    assert breaks, "les week-ends doivent être masqués"
+    start, end = (pd.Timestamp(b) for b in breaks[0]["bounds"])
+    assert start.day_of_week == 5 and end.day_of_week == 0
+
+
+def test_chart_without_volume_has_no_volume_panel(monkeypatch: pytest.MonkeyPatch) -> None:
+    class NoVolumeYahoo(FakeYahoo):
+        def __call__(self, symbol: str, *, interval: str, **kwargs: Any) -> pd.DataFrame:
+            df = super().__call__(symbol, interval=interval, **kwargs)
+            df[("Volume", symbol)] = 0
+            return df
+
+    at = _run_app(monkeypatch, NoVolumeYahoo(), FakeOllama())
+    _click_analyze(at)
+
+    spec = _chart_specs(at)[0]
+    assert "Volume" not in {trace.get("name") for trace in spec["data"]}
+    assert "Volume" not in {a.get("text") for a in spec["layout"]["annotations"]}

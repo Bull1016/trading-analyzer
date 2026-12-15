@@ -82,6 +82,22 @@ def drop_unclosed_bar(df: pd.DataFrame, interval: str, now: pd.Timestamp) -> pd.
     return df
 
 
+def market_gaps(index: pd.DatetimeIndex, interval: str) -> list[tuple[pd.Timestamp, pd.Timestamp]]:
+    """Renvoie les intervalles sans cotation (nuits, week-ends, jours fériés) entre deux bougies.
+
+    Un trou commence à la fin nominale d'une bougie et se termine à l'ouverture de la
+    suivante, quand celle-ci arrive plus tard qu'une durée nominale après la précédente.
+    Sert à masquer ces périodes dans le graphique (rangebreaks, audit A16).
+    """
+    duration = BAR_DURATION[interval]
+    gaps: list[tuple[pd.Timestamp, pd.Timestamp]] = []
+    for prev, nxt in zip(index[:-1], index[1:], strict=True):
+        end_of_prev = pd.Timestamp(prev) + duration
+        if pd.Timestamp(nxt) > end_of_prev:
+            gaps.append((end_of_prev, pd.Timestamp(nxt)))
+    return gaps
+
+
 def display_window(df: pd.DataFrame, interval: str) -> pd.DataFrame:
     """Tronque l'affichage à la fenêtre prévue, sans toucher aux données de calcul."""
     if df.empty:
