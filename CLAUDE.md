@@ -28,6 +28,7 @@ ollama pull mistral                                    # environ 4,5 Gio de RAM 
 streamlit run app.py
 python test_setup.py                                   # vérifie Python, les imports et Ollama
 python -m trading_analyzer.backtest --interval 1d      # rapport de backtest par actif (appelle Yahoo)
+python -m trading_analyzer.backtest --interval 1d --walk-forward   # validation hors échantillon
 pip install -r requirements-dev.txt
 pytest                                                 # hors réseau ; pytest -m network pour Yahoo réel
 ruff check . && mypy

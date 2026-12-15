@@ -226,3 +226,14 @@ def test_chart_without_volume_has_no_volume_panel(monkeypatch: pytest.MonkeyPatc
     spec = _chart_specs(at)[0]
     assert "Volume" not in {trace.get("name") for trace in spec["data"]}
     assert "Volume" not in {a.get("text") for a in spec["layout"]["annotations"]}
+
+
+def test_walk_forward_is_optional_and_displayed(monkeypatch: pytest.MonkeyPatch) -> None:
+    at = _run_app(monkeypatch, FakeYahoo(), FakeOllama())
+    _click_analyze(at)
+    assert not any("walk-forward" in h.value for h in at.subheader)
+
+    at.toggle[0].set_value(True).run()
+    _click_analyze(at)
+    assert sum("Validation walk-forward" in h.value for h in at.subheader) == 3
+    assert any(m.label == "Trades (test)" for m in at.metric)

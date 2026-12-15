@@ -13,6 +13,11 @@ Règles de simulation, choisies pour éviter tout biais d'anticipation (look-ahe
 - une seule position à la fois, sans levier ; un coût proportionnel (spread, commission,
   glissement) est prélevé à l'entrée et à la sortie.
 
+La validation walk-forward (`walk_forward`) découpe l'historique en fenêtres glissantes :
+les multiples ATR du stop et de l'objectif sont choisis sur une fenêtre d'apprentissage,
+puis évalués sur la fenêtre suivante, jamais vue. Les fenêtres de test, mises bout à bout,
+forment le résultat hors échantillon.
+
 Aucune fonction de ce module n'appelle Streamlit.
 """
 
@@ -25,7 +30,15 @@ from typing import Literal
 import numpy as np
 import pandas as pd
 
-from trading_analyzer.config import ATR_STOP_MULTIPLE, ATR_TARGET_MULTIPLE
+from trading_analyzer.config import (
+    ATR_STOP_MULTIPLE,
+    ATR_TARGET_MULTIPLE,
+    WALK_FORWARD_FOLDS,
+    WALK_FORWARD_MIN_TEST_BARS,
+    WALK_FORWARD_STOP_GRID,
+    WALK_FORWARD_TARGET_GRID,
+    WALK_FORWARD_TRAIN_RATIO,
+)
 from trading_analyzer.indicators import find_column
 from trading_analyzer.signals import DEFAULT_STRATEGY, Strategy
 
@@ -234,7 +247,194 @@ def run_backtest(
     )
 
 
-def trades_frame(result: BacktestResult) -> pd.DataFrame:
+@dataclass(frozen=True)
+class WalkForwardFold:
+    train_start: pd.Timestamp
+    train_end: pd.Timestamp
+    test_start: pd.Timestamp
+    test_end: pd.Timestamp
+    stop_multiple: float
+    """Multiple ATR du stop retenu sur la fenêtre d'apprentissage."""
+    target_multiple: float
+    train: BacktestMetrics
+    """Métriques en échantillon, avec les paramètres retenus (optimistes par construction)."""
+    test: BacktestMetrics
+    """Métriques hors échantillon, sur la fenêtre de test."""
+
+
+@dataclass(frozen=True)
+class WalkForwardResult:
+    strategy: str
+    cost_per_side: float
+    anchored: bool
+    folds: tuple[WalkForwardFold, ...]
+    trades: tuple[Trade, ...]
+    """Trades des seules fenêtres de test."""
+    equity: pd.Series
+    """Capital hors échantillon (base 1), fenêtres de test enchaînées."""
+    buy_hold: pd.Series
+    """Achat-conservation sur les mêmes fenêtres de test, enchaînées."""
+    metrics: BacktestMetrics
+    """Métriques hors échantillon, sur l'ensemble des fenêtres de test."""
+
+    @property
+    def positive_folds(self) -> int:
+        return sum(f.test.total_return > 0 for f in self.folds)
+
+
+def _rank(metrics: BacktestMetrics) -> float:
+    """Critère d'optimisation en échantillon : le Sharpe (absent = le pire)."""
+    return -math.inf if metrics.sharpe is None else metrics.sharpe
+
+
+def _chain(parts: Sequence[pd.Series]) -> pd.Series:
+    """Enchaîne des courbes de capital en base 1 : chacune repart du capital final de la précédente."""
+    out, level = [], 1.0
+    for part in parts:
+        out.append(part * level)
+        level *= float(part.iloc[-1])
+    return pd.concat(out)
+
+
+def walk_forward(
+    df: pd.DataFrame,
+    *,
+    strategy: Strategy = DEFAULT_STRATEGY,
+    cost_per_side: float = 0.0,
+    folds: int = WALK_FORWARD_FOLDS,
+    train_ratio: int = WALK_FORWARD_TRAIN_RATIO,
+    anchored: bool = False,
+    stop_grid: Sequence[float] = WALK_FORWARD_STOP_GRID,
+    target_grid: Sequence[float] = WALK_FORWARD_TARGET_GRID,
+    min_test_bars: int = WALK_FORWARD_MIN_TEST_BARS,
+) -> WalkForwardResult:
+    """Validation walk-forward de `strategy` sur les bougies clôturées `df`, enrichies par `add_indicators`.
+
+    Les bougies où une entrée est possible sont découpées en `folds + train_ratio` blocs de
+    même longueur. La fenêtre k apprend sur `train_ratio` blocs (glissants, ou depuis le
+    début si `anchored`) et teste sur le bloc suivant ; la dernière fenêtre de test s'étend
+    jusqu'à la fin des données. Sur l'apprentissage, chaque couple (stop, objectif) de la
+    grille est backtesté et le meilleur Sharpe est retenu (en cas d'égalité, le premier de
+    la grille). Les indicateurs étant causaux, chaque fenêtre ne voit que des données passées ;
+    une position encore ouverte à la fin d'une fenêtre est soldée à sa dernière clôture.
+
+    Lève ValueError si l'historique ne permet pas `folds` fenêtres de test d'au moins
+    `min_test_bars` bougies.
+    """
+    if folds < 1 or train_ratio < 1:
+        raise ValueError("folds et train_ratio doivent valoir au moins 1")
+    if not stop_grid or not target_grid:
+        raise ValueError("les grilles de stop et d'objectif ne doivent pas être vides")
+    evaluable = np.flatnonzero(strategy.directions(df).notna().to_numpy())
+    if not len(evaluable):
+        raise ValueError("historique trop court : la stratégie n'est évaluable sur aucune bougie")
+    first = int(evaluable[0]) + 1  # première bougie où une entrée est possible
+    block = (len(df) - first) // (folds + train_ratio)
+    if block < min_test_bars:
+        raise ValueError(
+            f"historique trop court pour {folds} fenêtres de test d'au moins {min_test_bars} bougies "
+            f"({len(df) - first} bougies exploitables)"
+        )
+
+    def segment(begin: int, end: int, stop: float, target: float) -> BacktestResult:
+        # La bougie begin-1 fournit le signal qui permet une entrée dès l'ouverture de begin.
+        return run_backtest(
+            df.iloc[begin - 1 : end], strategy=strategy, cost_per_side=cost_per_side,
+            stop_multiple=stop, target_multiple=target,
+        )
+
+    fold_results: list[WalkForwardFold] = []
+    tests: list[BacktestResult] = []
+    for k in range(folds):
+        test_begin = first + (train_ratio + k) * block
+        test_end = len(df) if k == folds - 1 else test_begin + block
+        train_begin = first if anchored else first + k * block
+        candidates = [
+            ((stop, target), segment(train_begin, test_begin, stop, target))
+            for stop in stop_grid
+            for target in target_grid
+        ]
+        (stop, target), best = max(candidates, key=lambda c: _rank(c[1].metrics))
+        test = segment(test_begin, test_end, stop, target)
+        tests.append(test)
+        fold_results.append(
+            WalkForwardFold(
+                train_start=pd.Timestamp(df.index[train_begin]),
+                train_end=pd.Timestamp(df.index[test_begin - 1]),
+                test_start=test.start,
+                test_end=test.end,
+                stop_multiple=stop,
+                target_multiple=target,
+                train=best.metrics,
+                test=test.metrics,
+            )
+        )
+
+    trades = tuple(t for r in tests for t in r.trades)
+    equity = _chain([r.equity for r in tests]).rename("Stratégie (hors échantillon)")
+    buy_hold = _chain([r.buy_hold for r in tests]).rename("Achat-conservation")
+    in_position = sum(round(r.metrics.exposure * len(r.equity)) for r in tests)
+    return WalkForwardResult(
+        strategy=strategy.name,
+        cost_per_side=cost_per_side,
+        anchored=anchored,
+        folds=tuple(fold_results),
+        trades=trades,
+        equity=equity,
+        buy_hold=buy_hold,
+        metrics=_metrics(trades, equity, buy_hold, in_position),
+    )
+
+
+def has_out_of_sample_edge(result: WalkForwardResult) -> bool:
+    """Critère d'entrée de la phase 4 de l'audit : avantage hors échantillon, coûts inclus.
+
+    Il faut à la fois au moins `MIN_TRADES_FOR_STATS` trades hors échantillon, une espérance
+    par trade positive, un profit factor supérieur à 1, un rendement cumulé positif (une
+    espérance moyenne positive peut coexister avec une perte une fois les trades capitalisés),
+    et une majorité stricte de fenêtres de test gagnantes (l'avantage ne doit pas tenir à une
+    seule période). Battre l'achat-conservation n'est pas exigé, mais il est affiché à côté.
+    """
+    m = result.metrics
+    return (
+        m.trades >= MIN_TRADES_FOR_STATS
+        and m.expectancy is not None
+        and m.expectancy > 0
+        and m.profit_factor is not None
+        and m.profit_factor > 1
+        and m.total_return > 0
+        and result.positive_folds * 2 > len(result.folds)
+    )
+
+
+def folds_frame(result: WalkForwardResult) -> pd.DataFrame:
+    """Une ligne par fenêtre : période, paramètres retenus, Sharpe en et hors échantillon."""
+
+    def pct(x: float | None) -> float | None:
+        return None if x is None else round(x * 100, 2)
+
+    def num(x: float | None) -> float | None:
+        return None if x is None else round(x, 2)
+
+    return pd.DataFrame(
+        [
+            {
+                "Apprentissage": f"{f.train_start:%Y-%m-%d} → {f.train_end:%Y-%m-%d}",
+                "Test": f"{f.test_start:%Y-%m-%d} → {f.test_end:%Y-%m-%d}",
+                "Stop (ATR)": f.stop_multiple,
+                "Objectif (ATR)": f.target_multiple,
+                "Sharpe appr.": num(f.train.sharpe),
+                "Sharpe test": num(f.test.sharpe),
+                "Trades test": f.test.trades,
+                "Rendement test (%)": pct(f.test.total_return),
+                "Achat-cons. test (%)": pct(f.test.buy_hold_return),
+            }
+            for f in result.folds
+        ]
+    )
+
+
+def trades_frame(result: BacktestResult | WalkForwardResult) -> pd.DataFrame:
     """Liste des trades sous forme de tableau, pour l'affichage."""
     rows = [
         {
@@ -252,7 +452,7 @@ def trades_frame(result: BacktestResult) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def metrics_row(result: BacktestResult) -> dict[str, float | int | str | None]:
+def metrics_row(result: BacktestResult | WalkForwardResult) -> dict[str, float | int | str | None]:
     """Métriques principales d'un backtest, en pourcentages lisibles."""
     m = result.metrics
 
@@ -287,6 +487,11 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--interval", default="1d", choices=list(CALC_PERIOD))
     parser.add_argument("--category", choices=list(ASSETS), help="limiter à une catégorie d'actifs")
     parser.add_argument("--cost", type=float, help="coût par ordre en %% (sinon : valeur par catégorie)")
+    parser.add_argument(
+        "--walk-forward", action="store_true",
+        help="validation walk-forward : métriques hors échantillon seulement",
+    )
+    parser.add_argument("--anchored", action="store_true", help="walk-forward ancré (apprentissage depuis le début)")
     args = parser.parse_args(argv)
 
     rows = []
@@ -298,15 +503,24 @@ def main(argv: Sequence[str] | None = None) -> None:
             row: dict[str, float | int | str | None] = {"Catégorie": category, "Actif": name, "Coût (%)": cost * 100}
             try:
                 df = add_indicators(fetch_ohlcv(symbol, args.interval).bars)
-                result = run_backtest(df, cost_per_side=cost)
+                if args.walk_forward:
+                    wf = walk_forward(df, cost_per_side=cost, anchored=args.anchored)
+                    row |= {
+                        "Début test": f"{wf.folds[0].test_start:%Y-%m-%d}",
+                        **metrics_row(wf),
+                        "Fenêtres +": f"{wf.positive_folds}/{len(wf.folds)}",
+                        "Avantage": "oui" if has_out_of_sample_edge(wf) else "non",
+                    }
+                else:
+                    result = run_backtest(df, cost_per_side=cost)
+                    row |= {"Début": f"{result.start:%Y-%m-%d}", **metrics_row(result)}
             except (DataError, ValueError) as e:
                 row["Erreur"] = str(e)
-            else:
-                row |= {"Début": f"{result.start:%Y-%m-%d}", **metrics_row(result)}
             rows.append(row)
 
     with pd.option_context("display.max_columns", None, "display.width", 250):
-        print(f"Stratégie : {DEFAULT_STRATEGY.name} · unité {args.interval} · coûts par ordre")
+        mode = " · walk-forward hors échantillon" + (" ancré" if args.anchored else "") if args.walk_forward else ""
+        print(f"Stratégie : {DEFAULT_STRATEGY.name} · unité {args.interval} · coûts par ordre{mode}")
         print(pd.DataFrame(rows).to_string(index=False))
 
 

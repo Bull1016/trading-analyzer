@@ -104,6 +104,16 @@ COST_PER_SIDE: dict[str, float] = {
     "Indices": 0.0005,  # CFD ou ETF répliquant l'indice
 }
 
+# Validation walk-forward du backtest : la période évaluable est découpée en fenêtres
+# glissantes « apprentissage → test ». Sur chaque fenêtre d'apprentissage, on retient le
+# couple (stop, objectif) ATR au meilleur Sharpe, puis on le juge sur la fenêtre de test
+# suivante, jamais vue. Seules les fenêtres de test forment le résultat hors échantillon.
+WALK_FORWARD_FOLDS = 5
+WALK_FORWARD_TRAIN_RATIO = 3  # apprentissage = 3 × la longueur d'une fenêtre de test
+WALK_FORWARD_MIN_TEST_BARS = 20
+WALK_FORWARD_STOP_GRID: tuple[float, ...] = (1.0, 1.5, 2.0, 2.5)
+WALK_FORWARD_TARGET_GRID: tuple[float, ...] = (1.5, 2.0, 3.0, 4.0)
+
 # Journal SQLite des analyses (audit A15). Variable d'environnement lue à chaque écriture.
 JOURNAL_ENV_VAR = "TRADING_ANALYZER_JOURNAL"
 DEFAULT_JOURNAL_PATH = "journal/analyses.sqlite3"

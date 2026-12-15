@@ -1,13 +1,23 @@
 """Tests du backtest : règles d'exécution, coûts, métriques et absence de look-ahead."""
 
+import dataclasses
 import math
+from typing import Any
 
 import numpy as np
 import pandas as pd
 import pytest
 
 from tests.conftest import make_ohlcv
-from trading_analyzer.backtest import main, metrics_row, run_backtest, trades_frame
+from trading_analyzer.backtest import (
+    folds_frame,
+    has_out_of_sample_edge,
+    main,
+    metrics_row,
+    run_backtest,
+    trades_frame,
+    walk_forward,
+)
 from trading_analyzer.indicators import add_indicators
 from trading_analyzer.signals import DEFAULT_STRATEGY, evaluate_signal
 
@@ -208,3 +218,118 @@ def test_cli_report_without_network(monkeypatch: pytest.MonkeyPatch, capsys: pyt
     main(["--interval", "1d", "--category", "Indices", "--cost", "0.05"])
     out = capsys.readouterr().out
     assert "CAC 40" in out and "Profit factor" in out
+
+
+# --- Validation walk-forward ---
+
+STOPS, TARGETS = (1.0, 2.0), (1.5, 3.0)
+
+
+def _wf_data(n: int = 1000, seed: int = 5) -> pd.DataFrame:
+    return add_indicators(make_ohlcv(n, seed=seed))
+
+
+@pytest.mark.parametrize("anchored", [False, True])
+def test_walk_forward_windows_are_contiguous_and_unseen(anchored: bool) -> None:
+    df = _wf_data()
+    wf = walk_forward(df, folds=4, train_ratio=2, anchored=anchored, stop_grid=STOPS, target_grid=TARGETS)
+    assert len(wf.folds) == 4
+    position = {ts: i for i, ts in enumerate(df.index)}
+    for fold in wf.folds:
+        # L'apprentissage s'arrête juste avant le test : aucune bougie de test n'est vue.
+        assert position[fold.test_start] == position[fold.train_end] + 1
+    for prev, nxt in zip(wf.folds, wf.folds[1:], strict=False):
+        assert position[nxt.test_start] == position[prev.test_end] + 1
+    assert wf.folds[-1].test_end == df.index[-1]
+    starts = {f.train_start for f in wf.folds}
+    assert len(starts) == (1 if anchored else 4)
+    # Courbe hors échantillon : exactement les bougies de test, enchaînées.
+    assert wf.equity.index[0] == wf.folds[0].test_start and wf.equity.index[-1] == df.index[-1]
+    assert wf.equity.index.is_unique and len(wf.buy_hold) == len(wf.equity)
+    assert all(wf.folds[0].test_start <= t.entry_time for t in wf.trades)
+
+
+def test_walk_forward_picks_best_training_sharpe() -> None:
+    df = _wf_data()
+    wf = walk_forward(df, folds=3, train_ratio=2, stop_grid=STOPS, target_grid=TARGETS)
+    fold = wf.folds[0]
+    begin = df.index.get_loc(fold.train_start)
+    end = df.index.get_loc(fold.train_end) + 1
+    sharpes = {
+        (s, t): run_backtest(df.iloc[begin - 1 : end], stop_multiple=s, target_multiple=t).metrics.sharpe
+        for s in STOPS
+        for t in TARGETS
+    }
+    best = max(sharpes.values(), key=lambda x: -math.inf if x is None else x)
+    assert sharpes[(fold.stop_multiple, fold.target_multiple)] == best
+    assert fold.train.sharpe == best
+
+
+def test_walk_forward_has_no_look_ahead() -> None:
+    """Changer les prix de la dernière fenêtre de test ne change aucun choix ni aucun test antérieur."""
+    raw = make_ohlcv(1000, seed=5)
+    wf = walk_forward(add_indicators(raw), folds=4, train_ratio=2, stop_grid=STOPS, target_grid=TARGETS)
+    altered = raw.copy()
+    tail = altered.index >= wf.folds[-1].test_start
+    altered.loc[tail, ["Open", "High", "Low", "Close"]] *= 1.5
+    wf2 = walk_forward(add_indicators(altered), folds=4, train_ratio=2, stop_grid=STOPS, target_grid=TARGETS)
+    for a, b in zip(wf.folds, wf2.folds, strict=True):
+        assert (a.stop_multiple, a.target_multiple, a.train) == (b.stop_multiple, b.target_multiple, b.train)
+    assert [f.test for f in wf.folds[:-1]] == [f.test for f in wf2.folds[:-1]]
+
+
+def test_walk_forward_chains_test_windows() -> None:
+    df = _wf_data()
+    wf = walk_forward(df, folds=3, train_ratio=2, cost_per_side=0.001, stop_grid=STOPS, target_grid=TARGETS)
+    expected = math.prod(1 + f.test.total_return for f in wf.folds) - 1
+    assert wf.metrics.total_return == pytest.approx(expected)
+    assert wf.metrics.trades == sum(f.test.trades for f in wf.folds) == len(wf.trades)
+    assert len(folds_frame(wf)) == 3 and not trades_frame(wf).empty
+
+
+def test_walk_forward_is_reproducible() -> None:
+    df = _wf_data()
+    a = walk_forward(df, folds=3, stop_grid=STOPS, target_grid=TARGETS)
+    b = walk_forward(df, folds=3, stop_grid=STOPS, target_grid=TARGETS)
+    assert a.folds == b.folds
+    pd.testing.assert_series_equal(a.equity, b.equity)
+
+
+def test_walk_forward_history_too_short_raises() -> None:
+    with pytest.raises(ValueError, match="trop court"):
+        walk_forward(add_indicators(make_ohlcv(300)), folds=5, min_test_bars=20)
+
+
+@pytest.mark.parametrize(
+    ("changes", "positive_folds", "expected"),
+    [
+        ({}, 3, True),
+        ({"trades": 29}, 3, False),
+        ({"expectancy": -0.001}, 3, False),
+        ({"profit_factor": 0.9}, 3, False),
+        ({"total_return": -0.01}, 3, False),  # espérance positive mais perte capitalisée
+        ({}, 2, False),  # 2 fenêtres gagnantes sur 4 : pas de majorité stricte
+    ],
+)
+def test_out_of_sample_edge_criteria(changes: dict[str, Any], positive_folds: int, expected: bool) -> None:
+    wf = walk_forward(_wf_data(), folds=4, train_ratio=2, stop_grid=STOPS, target_grid=TARGETS)
+    good = dataclasses.replace(wf.metrics, trades=40, expectancy=0.002, profit_factor=1.3, total_return=0.1)
+    folds = tuple(
+        dataclasses.replace(f, test=dataclasses.replace(f.test, total_return=0.05 if i < positive_folds else -0.05))
+        for i, f in enumerate(wf.folds)
+    )
+    wf = dataclasses.replace(wf, metrics=dataclasses.replace(good, **changes), folds=folds)
+    assert has_out_of_sample_edge(wf) is expected
+
+
+def test_cli_walk_forward_report(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    from tests.conftest import as_yfinance
+    from trading_analyzer.data import yahoo
+
+    def fake_download(symbol: str, **_: object) -> pd.DataFrame:
+        return as_yfinance(make_ohlcv(1000, tz="UTC"), symbol)
+
+    monkeypatch.setattr(yahoo.yf, "download", fake_download)
+    main(["--interval", "1d", "--category", "Indices", "--walk-forward"])
+    out = capsys.readouterr().out
+    assert "walk-forward hors échantillon" in out and "Fenêtres +" in out and "Avantage" in out

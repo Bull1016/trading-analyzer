@@ -167,9 +167,12 @@ mypy
 ```bash
 python -m trading_analyzer.backtest --interval 1d                     # tous les actifs
 python -m trading_analyzer.backtest --interval 4h --category Crypto --cost 0.1   # coût par ordre en %
+python -m trading_analyzer.backtest --interval 1d --walk-forward      # validation hors échantillon
 ```
 
 Sans `--cost`, le coût par ordre dépend de la catégorie : 0,02 % (Forex), 0,1 % (Crypto, Actions), 0,05 % (Indices).
+
+**Validation walk-forward.** `--walk-forward` découpe l'historique en 5 fenêtres glissantes. Pour chacune, le couple stop/objectif ATR au meilleur Sharpe est choisi sur la période d'apprentissage (3 fois la longueur du test), puis appliqué tel quel à la période de test suivante, que l'optimisation n'a jamais vue. Seules les périodes de test sont comptées. Ajoutez `--anchored` pour faire partir chaque apprentissage du début de l'historique. La colonne « Avantage » vaut « oui » si les conditions suivantes sont toutes réunies hors échantillon : au moins 30 trades, une espérance et un rendement cumulé positifs, un profit factor supérieur à 1 et une majorité de fenêtres gagnantes. C'est le critère d'entrée de la phase 4 de l'audit. Sur plusieurs dizaines d'actifs, quelques « oui » sont attendus par simple hasard : un résultat isolé ne prouve rien. Dans l'interface, activez l'option **Validation walk-forward** de la barre latérale.
 
 ---
 

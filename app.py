@@ -15,7 +15,16 @@ import streamlit as st
 from plotly.subplots import make_subplots
 
 from trading_analyzer import journal
-from trading_analyzer.backtest import MIN_TRADES_FOR_STATS, BacktestResult, run_backtest, trades_frame
+from trading_analyzer.backtest import (
+    MIN_TRADES_FOR_STATS,
+    BacktestResult,
+    WalkForwardResult,
+    folds_frame,
+    has_out_of_sample_edge,
+    run_backtest,
+    trades_frame,
+    walk_forward,
+)
 from trading_analyzer.config import (
     ASSETS,
     ATR_STOP_MULTIPLE,
@@ -148,7 +157,9 @@ def record_in_journal(
     return None
 
 
-def analyze_timeframe(symbol: str, asset_name: str, tf: str, *, run_id: str, cost: float) -> dict[str, Any]:
+def analyze_timeframe(
+    symbol: str, asset_name: str, tf: str, *, run_id: str, cost: float, with_walk_forward: bool = False
+) -> dict[str, Any]:
     """Télécharge, calcule indicateurs, signal et backtest, demande au LLM d'expliquer, puis journalise."""
     with st.status(f"Analyse {tf} en cours...", expanded=True) as status:
         try:
@@ -174,10 +185,18 @@ def analyze_timeframe(symbol: str, asset_name: str, tf: str, *, run_id: str, cos
             backtest, backtest_error = run_backtest(df, cost_per_side=cost), None
         except ValueError as e:
             backtest, backtest_error = None, str(e)
+        walk: WalkForwardResult | None = None
+        walk_error: str | None = None
+        if with_walk_forward:
+            try:
+                walk = walk_forward(df, cost_per_side=cost)
+            except ValueError as e:
+                walk_error = str(e)
         journal_error = record_in_journal(run_id, asset_name, symbol, tf, signal, facts, explanation, llm_error)
         return {
             "market": market, "df": df, "signal": signal, "explanation": explanation, "llm_error": llm_error,
             "backtest": backtest, "backtest_error": backtest_error, "journal_error": journal_error,
+            "walk_forward": walk, "walk_forward_error": walk_error,
         }
 
 
@@ -268,6 +287,44 @@ def render_backtest(res: dict[str, Any], tf: str) -> None:
             st.dataframe(trades_frame(result), width="stretch", hide_index=True)
 
 
+def render_walk_forward(res: dict[str, Any]) -> None:
+    """Validation walk-forward : seules les fenêtres de test, jamais vues, sont jugées."""
+    if res.get("walk_forward_error"):
+        st.warning(f"Validation walk-forward impossible : {res['walk_forward_error']}", icon="⚠️")
+        return
+    wf: WalkForwardResult | None = res.get("walk_forward")
+    if wf is None:
+        return
+    st.subheader("🔁 Validation walk-forward (hors échantillon)")
+    m = wf.metrics
+    st.caption(
+        f"{len(wf.folds)} fenêtres glissantes. Sur chaque fenêtre d'apprentissage, le couple stop/objectif ATR "
+        "au meilleur Sharpe est retenu, puis appliqué tel quel à la fenêtre de test suivante. Seules les "
+        f"fenêtres de test sont comptées ci-dessous, coût de {wf.cost_per_side * 100:.3g} % par ordre."
+    )
+    if has_out_of_sample_edge(wf):
+        st.success(
+            f"Avantage hors échantillon : espérance positive, profit factor > 1, "
+            f"{wf.positive_folds}/{len(wf.folds)} fenêtres gagnantes. Ce n'est pas une garantie.",
+            icon="✅",
+        )
+    else:
+        st.warning(
+            f"Pas d'avantage hors échantillon démontré ({m.trades} trades, "
+            f"{wf.positive_folds}/{len(wf.folds)} fenêtres gagnantes).",
+            icon="⚠️",
+        )
+    c1, c2, c3, c4, c5 = st.columns(5)
+    c1.metric("Trades (test)", m.trades)
+    c2.metric("Profit factor", "—" if m.profit_factor is None else f"{m.profit_factor:.2f}")
+    c3.metric("Espérance / trade", _pct(m.expectancy))
+    c4.metric("Rendement", _pct(m.total_return))
+    c5.metric("Achat-conservation", _pct(m.buy_hold_return))
+    st.line_chart(pd.concat([wf.equity, wf.buy_hold], axis=1), height=250)
+    with st.expander("Détail des fenêtres"):
+        st.dataframe(folds_frame(wf), width="stretch", hide_index=True)
+
+
 def render_timeframe(tf: str, res: dict[str, Any], asset_name: str) -> None:
     if "data_error" in res:
         st.error(f"Données indisponibles pour {tf} : {res['data_error']}", icon="🚫")
@@ -296,6 +353,7 @@ def render_timeframe(tf: str, res: dict[str, Any], asset_name: str) -> None:
         st.dataframe(df.tail(10), width="stretch")
 
     render_backtest(res, tf)
+    render_walk_forward(res)
     if res["journal_error"]:
         st.warning(f"Analyse non enregistrée dans le journal : {res['journal_error']}", icon="⚠️")
 
@@ -347,6 +405,10 @@ with st.sidebar:
         key=f"cost_{category}",  # valeur par défaut propre à chaque catégorie
         help="Spread, commission et glissement supposés, prélevés à l'entrée et à la sortie de chaque trade.",
     )
+    with_walk_forward = st.toggle(
+        "🔁 Validation walk-forward",
+        help="Juge la stratégie sur des périodes non vues : quelques secondes de calcul en plus par unité de temps.",
+    )
 
     st.divider()
     st.markdown("""
@@ -364,7 +426,10 @@ if st.button("🚀 Lancer l'analyse", type="primary", width="stretch"):
         "symbol": symbol,
         "run_at": pd.Timestamp.now(tz="UTC"),
         "results": {
-            tf: analyze_timeframe(symbol, asset_name, tf, run_id=run_id, cost=cost_pct / 100) for tf in tfs
+            tf: analyze_timeframe(
+                symbol, asset_name, tf, run_id=run_id, cost=cost_pct / 100, with_walk_forward=with_walk_forward
+            )
+            for tf in tfs
         },
     }
 
