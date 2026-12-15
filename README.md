@@ -1,23 +1,25 @@
 # 📊 Trading AI Analyzer PRO
 
-[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://python.org)
-[![Streamlit](https://img.shields.io/badge/Streamlit-1.28%2B-FF4B4B?logo=streamlit&logoColor=white)](https://streamlit.io)
+[![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](https://python.org)
+[![Streamlit](https://img.shields.io/badge/Streamlit-1.50%2B-FF4B4B?logo=streamlit&logoColor=white)](https://streamlit.io)
 [![Ollama](https://img.shields.io/badge/Ollama-Mistral-black?logo=ollama&logoColor=white)](https://ollama.com)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-Analyseur technique de trading combinant **données de marché en temps réel** (yfinance) et **analyse IA locale** (Ollama / Mistral) pour générer des rapports techniques complets sur Forex, Crypto, Actions et Indices — le tout en local, gratuit et privé.
+Tableau de bord d'analyse technique combinant des **données de marché Yahoo Finance** (yfinance) et un **commentaire rédigé par un LLM local** (Ollama / Mistral), sur Forex, Crypto, Actions et Indices. Gratuit ; le LLM tourne en local.
+
+> ⚠️ **Outil éducatif, pas un conseil en investissement.** Le signal ACHAT / VENTE / ATTENTE est rédigé par un modèle de langage : il n'est ni déterministe, ni vérifié, ni backtesté. Ce n'est pas un bot de trading : aucun ordre n'est passé.
 
 ---
 
 ## ✨ Fonctionnalités
 
-- 📈 **Données réelles** — Prix OHLCV récupérés en temps réel via `yfinance`
+- 📈 **Données de marché** — Bougies OHLCV Yahoo Finance via `yfinance` (source non officielle, cotations possiblement différées selon la place ; la dernière bougie peut être en cours de formation)
 - 🔢 **Indicateurs techniques** — EMA 20/50/200, RSI 14, MACD, Bandes de Bollinger calculés via `pandas-ta`
 - 📊 **Graphiques interactifs** — Chandeliers japonais + indicateurs superposés via `Plotly`
-- 🤖 **Analyse IA** — Rapport de trading généré par **Mistral** via Ollama (100% local)
-- 🗂️ **Multi-Timeframe** — Analyse simultanée 1D / 4H / 15m ou timeframe unique (5m, 15m, 1h, 4h, 1j)
+- 🤖 **Commentaire IA** — Texte généré par **Mistral** via Ollama, en local. Si Ollama est indisponible, un avertissement s'affiche et seuls le graphique et les indicateurs sont présentés
+- 🗂️ **Plusieurs timeframes** — 1d / 4h / 15m côte à côte (trois analyses indépendantes, sans synthèse entre elles) ou timeframe unique (5m, 15m, 1h, 4h, 1d)
 - 🌍 **Large couverture** — 4 catégories d'actifs : Forex, Crypto, Actions (US & FR), Indices
-- 🔒 **100% Local & Privé** — Aucune donnée envoyée à l'extérieur
+- 🔒 **Confidentialité** — Le LLM tourne en local : aucune donnée n'est envoyée à un service d'IA. En revanche, chaque analyse interroge Yahoo Finance, qui reçoit le symbole demandé et votre adresse IP
 
 ---
 
@@ -38,10 +40,12 @@ Analyseur technique de trading combinant **données de marché en temps réel** 
 trading-analyzer/
 ├── app.py              # Application principale Streamlit
 ├── test_setup.py       # Script de vérification d'installation
-├── requirements.txt    # Dépendances Python
+├── pyproject.toml      # Métadonnées et bornes des dépendances
+├── requirements.txt    # Versions figées (à utiliser pour installer)
 ├── setup.sh            # Script d'installation (Mac/Linux)
 ├── setup.bat           # Script d'installation (Windows)
 ├── LICENSE             # Licence MIT
+├── docs/               # Audit technique
 └── README.md
 ```
 
@@ -53,8 +57,9 @@ trading-analyzer/
 
 | Composant | Version | Lien |
 |-----------|---------|------|
-| Python    | 3.10+   | [python.org](https://python.org) |
+| Python    | 3.12+ (requis par `pandas-ta` 0.4.x) | [python.org](https://python.org) |
 | Ollama    | Latest  | [ollama.com](https://ollama.com) |
+| RAM libre | ~4,5 Gio pour charger Mistral 7B | — |
 
 ### 1. Cloner le projet
 
@@ -81,7 +86,7 @@ setup.bat
 **Ou manuellement :**
 
 ```bash
-python -m venv venv
+python3.12 -m venv venv     # ou tout Python >= 3.12
 source venv/bin/activate    # Mac/Linux
 # venv\Scripts\activate     # Windows
 pip install -r requirements.txt
@@ -101,13 +106,13 @@ ollama pull mistral
 
 ## 🏃 Lancer l'application
 
-**Terminal 1 — Démarrer Ollama (doit rester actif) :**
+**1. Vérifier qu'Ollama tourne.** Après installation, Ollama fonctionne en général comme service d'arrière-plan. Sinon, lancez-le dans un terminal dédié :
 
 ```bash
-ollama run mistral
+ollama serve
 ```
 
-**Terminal 2 — Lancer l'application Streamlit :**
+**2. Lancer l'application Streamlit :**
 
 ```bash
 source venv/bin/activate    # Mac/Linux
@@ -146,9 +151,11 @@ python test_setup.py
 | Erreur | Solution |
 |--------|----------|
 | `ModuleNotFoundError` | `pip install -r requirements.txt` |
-| `Connection refused` (Ollama) | Lancer Ollama : `ollama run mistral` |
+| `pip install` échoue sur `pandas-ta` | Utiliser Python 3.12 ou plus récent |
+| « Analyse IA indisponible » + `Failed to connect to Ollama` | Lancer Ollama : `ollama serve` |
+| « Analyse IA indisponible » + `model 'mistral' not found` | `ollama pull mistral` |
+| « Analyse IA indisponible » + `requires more system memory` | Libérer de la RAM (~4,5 Gio nécessaires) |
 | Données vides pour un actif | Vérifier la connexion internet ou changer de timeframe |
-| `Error lors de l'analyse IA` | Vérifier qu'Ollama tourne avec le modèle `mistral` |
 
 ---
 
@@ -177,7 +184,7 @@ Les contributions sont les bienvenues ! Pour contribuer :
 
 ## ⚠️ Avertissement légal
 
-Cette application est à titre **éducatif uniquement**. Ne l'utilisez pas comme conseil d'investissement. Les signaux générés par l'IA sont automatiques et non vérifiés. Toute décision de trading doit être validée par un analyste humain qualifié.
+Cette application est à titre **éducatif uniquement**. Ne l'utilisez pas comme conseil d'investissement. Les signaux générés par l'IA sont automatiques, non déterministes, non vérifiés et non backtestés. Les données Yahoo Finance ne sont pas garanties (source non officielle, délais possibles). Toute décision de trading doit être validée par un analyste humain qualifié.
 
 ---
 

@@ -1,3 +1,6 @@
+import logging
+
+import httpx
 import streamlit as st
 import yfinance as yf
 import pandas as pd
@@ -10,6 +13,15 @@ import numpy as np
 
 # Configuration Streamlit
 st.set_page_config(page_title="Trading AI Analyzer", layout="wide", initial_sidebar_state="expanded")
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s : %(message)s")
+logger = logging.getLogger(__name__)
+
+OLLAMA_MODEL = "mistral"
+
+
+class LLMUnavailableError(Exception):
+    """Le LLM n'a pas pu produire d'analyse (serveur arrêté, modèle absent, mémoire insuffisante…)."""
 
 # ====================
 # CONFIGURATION & ASSETS
@@ -49,7 +61,7 @@ ASSETS = {
     },
     "Indices": {
         "S&P 500": "^GSPC",
-        "Nasdaq 100": "^IXIC",
+        "Nasdaq 100": "^NDX",
         "CAC 40": "^FCHI",
         "DAX 40": "^GDAXI",
         "Dow Jones": "^DJI"
@@ -79,6 +91,7 @@ def fetch_data(symbol, interval, period=None):
             data.columns = data.columns.get_level_values(0)
         return data
     except Exception as e:
+        logger.exception("Échec du téléchargement yfinance (%s, %s)", symbol, interval)
         st.error(f"Erreur lors de la récupération des données : {e}")
         return None
 
@@ -147,7 +160,11 @@ def plot_chart(df, symbol):
 # ANALYSE IA
 # ====================
 def generate_ai_analysis(data_summary, timeframe_label):
-    """Génère l'analyse via Mistral/Ollama"""
+    """Génère l'analyse via Mistral/Ollama.
+
+    Lève LLMUnavailableError si Ollama ne répond pas : l'appelant doit alors
+    afficher un avertissement, jamais présenter l'erreur comme une analyse.
+    """
     prompt = f"""Tu es un analyste technique expert. Analyse les données suivantes pour le timeframe {timeframe_label}.
 
 Données techniques récentes :
@@ -163,10 +180,15 @@ Instructions :
 Sois précis, professionnel et concis. Ne mentionne pas que tu es une IA."""
 
     try:
-        response = ollama.generate(model="mistral", prompt=prompt)
-        return response['response']
-    except Exception as e:
-        return f"Erreur lors de l'analyse IA : {e}. Assurez-vous qu'Ollama est lancé avec le modèle 'mistral'."
+        response = ollama.generate(model=OLLAMA_MODEL, prompt=prompt)
+    except (ollama.ResponseError, ollama.RequestError, ConnectionError, httpx.HTTPError) as e:
+        # ResponseError : modèle absent, mémoire insuffisante… ; ConnectionError : serveur injoignable.
+        logger.warning("LLM indisponible (%s, %s) : %s", OLLAMA_MODEL, timeframe_label, e)
+        raise LLMUnavailableError(str(e)) from e
+    text = response['response'].strip()
+    if not text:
+        raise LLMUnavailableError(f"réponse vide du modèle '{OLLAMA_MODEL}'")
+    return text
 
 def get_data_summary(df):
     """Prépare un résumé textuel des dernières données pour l'IA"""
@@ -192,6 +214,14 @@ def get_data_summary(df):
 # INTERFACE
 # ====================
 st.title("📊 Trading AI Analyzer PRO")
+
+st.warning(
+    "**Outil éducatif — pas un conseil en investissement.** "
+    "Le signal ACHAT / VENTE / ATTENTE est rédigé par un modèle de langage à partir des indicateurs : "
+    "il n'est ni déterministe, ni vérifié, ni backtesté, et la dernière bougie peut être en cours de formation. "
+    "Ne prenez aucune décision de trading sur cette seule base.",
+    icon="⚠️",
+)
 
 with st.sidebar:
     st.header("⚙️ Configuration")
@@ -227,9 +257,14 @@ if st.button("🚀 Lancer l'analyse", type="primary", use_container_width=True):
             if df is not None:
                 df = add_indicators(df)
                 summary = get_data_summary(df)
-                analysis = generate_ai_analysis(summary, tf)
-                results[tf] = {"df": df, "analysis": analysis}
-                status.update(label=f"Analyse {tf} terminée !", state="complete")
+                try:
+                    analysis, llm_error = generate_ai_analysis(summary, tf), None
+                    status.update(label=f"Analyse {tf} terminée !", state="complete")
+                except LLMUnavailableError as e:
+                    # Mode dégradé : les indicateurs restent affichés, sans analyse IA.
+                    analysis, llm_error = None, str(e)
+                    status.update(label=f"{tf} : indicateurs calculés, analyse IA indisponible", state="error")
+                results[tf] = {"df": df, "analysis": analysis, "llm_error": llm_error}
             else:
                 status.update(label=f"Erreur pour {tf}", state="error")
     
@@ -243,7 +278,15 @@ if st.button("🚀 Lancer l'analyse", type="primary", use_container_width=True):
                 col1, col2 = st.columns([1, 1])
                 with col1:
                     st.subheader("🤖 Analyse IA")
-                    st.markdown(res['analysis'])
+                    if res['analysis'] is not None:
+                        st.markdown(res['analysis'])
+                    else:
+                        st.warning(
+                            f"Analyse IA indisponible : le modèle '{OLLAMA_MODEL}' n'a pas répondu.\n\n"
+                            f"Détail : `{res['llm_error']}`\n\n"
+                            "Seuls le graphique et les indicateurs sont affichés.",
+                            icon="⚠️",
+                        )
                 with col2:
                     st.subheader("📄 Données techniques")
                     st.dataframe(res['df'].tail(10))
@@ -251,4 +294,7 @@ if st.button("🚀 Lancer l'analyse", type="primary", use_container_width=True):
         st.error("Aucune donnée récupérée. Vérifiez votre connexion ou le symbole.")
 
 st.markdown("---")
-st.caption("Données fournies par yfinance. Analyse générée par Mistral (Ollama).")
+st.caption(
+    "Données Yahoo Finance via yfinance (non officielles, éventuellement différées). "
+    "Analyse générée localement par Mistral (Ollama). Pas un conseil en investissement."
+)
