@@ -4,10 +4,10 @@ REM Script de setup pour Trading Analyzer sur Windows
 echo 🚀 Installation de Trading Analyzer...
 echo.
 
-REM Vérifie Python
-python --version >nul 2>&1
+REM Vérifie Python >= 3.12 (requis par pandas-ta 0.4.x)
+python -c "import sys; sys.exit(sys.version_info < (3, 12))" >nul 2>&1
 if errorlevel 1 (
-    echo ❌ Python n'est pas installé. Télécharge-le depuis python.org
+    echo ❌ Python 3.12 ou plus récent est requis. Télécharge-le depuis python.org
     pause
     exit /b 1
 )
@@ -27,6 +27,11 @@ REM Installe les dépendances
 echo Installation des dépendances Python...
 python -m pip install --upgrade pip
 pip install -r requirements.txt
+if errorlevel 1 (
+    echo ❌ Échec de l'installation des dépendances
+    pause
+    exit /b 1
+)
 
 echo.
 echo ================================
@@ -35,16 +40,16 @@ echo ================================
 echo.
 echo Étapes suivantes :
 echo.
-echo 1. Installe Tesseract OCR :
-echo    Télécharge depuis github.com/UB-Mannheim/tesseract/wiki
+echo 1. Installe Ollama depuis ollama.com (il tourne ensuite en arrière-plan)
 echo.
-echo 2. Installe Ollama depuis ollama.com
+echo 2. Télécharge le modèle Mistral (~4 Go, ~4,5 Gio de RAM libre nécessaires) :
+echo    ollama pull mistral
 echo.
-echo 3. Lance Ollama avec le modèle :
-echo    ollama run llava:7b
-echo.
-echo 4. Dans une autre cmd, lance l'app :
+echo 3. Vérifie l'installation :
 echo    venv\Scripts\activate.bat
+echo    python test_setup.py
+echo.
+echo 4. Lance l'app :
 echo    streamlit run app.py
 echo.
 pause

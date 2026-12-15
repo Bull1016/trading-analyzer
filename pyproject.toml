@@ -1,0 +1,53 @@
+[project]
+name = "trading-analyzer"
+version = "0.1.0"
+description = "Tableau de bord d'analyse technique (yfinance, pandas-ta, Plotly) commenté par un LLM local (Ollama / Mistral)."
+readme = "README.md"
+license = { text = "MIT" }
+# pandas-ta 0.4.x (seule version encore publiée sur PyPI) exige Python >= 3.12.
+requires-python = ">=3.12"
+# Bornes des dépendances directes. Les versions exactes, transitives comprises,
+# sont figées dans requirements.txt (le fichier à utiliser pour installer).
+dependencies = [
+    "streamlit>=1.50,<2",
+    "yfinance>=1.8,<2",
+    "pandas>=2.2,<4",
+    # Bêta qui épingle strictement numba : version exacte pour éviter les surprises.
+    "pandas-ta==0.4.71b0",
+    "plotly>=6,<7",
+    "ollama>=0.6,<1",
+    "httpx>=0.27,<1",  # importé directement par app.py (erreurs réseau d'Ollama)
+    "pydantic>=2.7,<3",  # schéma JSON imposé au LLM (déjà requis par ollama)
+    "numpy>=2.2.6,<3",
+]
+
+[project.optional-dependencies]
+# Outils de développement ; versions figées dans requirements-dev.txt.
+dev = ["pytest>=9,<10", "ruff>=0.17,<1", "mypy>=2,<3"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+extend-exclude = ["venv", "docs"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "BLE"]
+
+[tool.mypy]
+python_version = "3.12"
+files = ["app.py", "trading_analyzer", "tests"]
+warn_unused_ignores = true
+check_untyped_defs = true
+# Bibliothèques sans annotations de type publiées.
+[[tool.mypy.overrides]]
+module = ["pandas.*", "yfinance.*", "pandas_ta.*", "plotly.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+# Les tests marqués « network » appellent Yahoo : exclus par défaut (pytest -m network pour les lancer).
+addopts = "-m 'not network'"
+markers = ["network: test qui appelle Yahoo Finance (hors CI)"]
+# Avertissements de dépréciation émis par pandas-ta 0.4.x avec pandas 3, hors de notre code.
+filterwarnings = ["ignore::DeprecationWarning:pandas_ta.*", "ignore:.*:FutureWarning:pandas_ta.*"]

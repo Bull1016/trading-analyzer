@@ -1,0 +1,7 @@
+# Configuration Streamlit du projet (audit A16, B-18).
+
+[server]
+# N'écoute que sur la machine locale : l'application n'est pas exposée au réseau.
+# Pour un accès depuis une autre machine, lancer :
+#   streamlit run app.py --server.address 0.0.0.0
+address = "127.0.0.1"
