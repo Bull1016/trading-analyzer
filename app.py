@@ -1,214 +1,141 @@
+"""Interface Streamlit de Trading Analyzer.
+
+Ce fichier ne contient que l'interface : données, indicateurs et LLM sont dans le
+paquet `trading_analyzer`. Importer ce module lance l'interface.
+"""
+
 import logging
+from typing import Any
 
-import httpx
-import streamlit as st
-import yfinance as yf
 import pandas as pd
-import pandas_ta as ta
 import plotly.graph_objects as go
+import streamlit as st
 from plotly.subplots import make_subplots
-import ollama
-from datetime import datetime, timedelta
-import numpy as np
 
-# Configuration Streamlit
+from trading_analyzer.config import ASSETS, DATA_CACHE_TTL, MULTI_TIMEFRAMES, OLLAMA_MODEL, TIMEFRAMES
+from trading_analyzer.data import DataError, MarketData, display_window, fetch_ohlcv
+from trading_analyzer.indicators import add_indicators, find_column, missing_indicators
+from trading_analyzer.llm import LLMUnavailableError, build_data_summary, generate_ai_analysis
+
 st.set_page_config(page_title="Trading AI Analyzer", layout="wide", initial_sidebar_state="expanded")
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s : %(message)s")
 logger = logging.getLogger(__name__)
 
-OLLAMA_MODEL = "mistral"
+MODE_MULTI = "Multi-Timeframe (1D, 4H, 15m)"
+MODE_SINGLE = "Timeframe Unique"
 
 
-class LLMUnavailableError(Exception):
-    """Le LLM n'a pas pu produire d'analyse (serveur arrêté, modèle absent, mémoire insuffisante…)."""
+@st.cache_data(ttl=DATA_CACHE_TTL, show_spinner=False)
+def fetch_market_data(symbol: str, interval: str) -> MarketData:
+    """Téléchargement mis en cache : évite de solliciter Yahoo à chaque clic (audit B-11).
 
-# ====================
-# CONFIGURATION & ASSETS
-# ====================
-ASSETS = {
-    "Forex": {
-        "EUR/USD": "EURUSD=X",
-        "GBP/USD": "GBPUSD=X",
-        "USD/JPY": "USDJPY=X",
-        "AUD/USD": "AUDUSD=X",
-        "USD/CHF": "USDCHF=X",
-        "EUR/GBP": "EURGBP=X",
-        "USD/CAD": "USDCAD=X",
-        "AUD/JPY": "AUDJPY=X"
-    },
-    "Crypto": {
-        "Bitcoin": "BTC-USD",
-        "Ethereum": "ETH-USD",
-        "Solana": "SOL-USD",
-        "Binance Coin": "BNB-USD",
-        "Cardano": "ADA-USD",
-        "Ripple": "XRP-USD",
-        "Polkadot": "DOT-USD",
-        "Dogecoin": "DOGE-USD"
-    },
-    "Actions": {
-        "Apple (US)": "AAPL",
-        "NVIDIA (US)": "NVDA",
-        "Microsoft (US)": "MSFT",
-        "Tesla (US)": "TSLA",
-        "Amazon (US)": "AMZN",
-        "Google (US)": "GOOGL",
-        "Meta (US)": "META",
-        "LVMH (FR)": "MC.PA",
-        "TotalEnergies (FR)": "TTE.PA",
-        "Airbus (FR)": "AIR.PA"
-    },
-    "Indices": {
-        "S&P 500": "^GSPC",
-        "Nasdaq 100": "^NDX",
-        "CAC 40": "^FCHI",
-        "DAX 40": "^GDAXI",
-        "Dow Jones": "^DJI"
-    }
-}
+    Les exceptions ne sont pas mises en cache : une erreur est retentée au clic suivant.
+    """
+    return fetch_ohlcv(symbol, interval)
 
-TIMEFRAMES = {
-    "15m": "15m",
-    "1h": "1h",
-    "4h": "4h",
-    "1d": "1d"
-}
-
-# ====================
-# RÉCUPÉRATION DONNÉES
-# ====================
-def fetch_data(symbol, interval, period=None):
-    """Récupère les données historiques via yfinance"""
-    if period is None:
-        period = "1y" if interval in ["1d", "4h"] else "60d"
-    try:
-        data = yf.download(symbol, period=period, interval=interval, progress=False)
-        if data.empty:
-            return None
-        # Fix multi-index columns if they exist
-        if isinstance(data.columns, pd.MultiIndex):
-            data.columns = data.columns.get_level_values(0)
-        return data
-    except Exception as e:
-        logger.exception("Échec du téléchargement yfinance (%s, %s)", symbol, interval)
-        st.error(f"Erreur lors de la récupération des données : {e}")
-        return None
-
-def add_indicators(df):
-    """Calcule les indicateurs techniques"""
-    # EMA
-    df.ta.ema(length=20, append=True)
-    df.ta.ema(length=50, append=True)
-    df.ta.ema(length=200, append=True)
-    
-    # RSI
-    df.ta.rsi(length=14, append=True)
-    
-    # MACD
-    df.ta.macd(append=True)
-    
-    # Bollinger Bands
-    df.ta.bbands(length=20, std=2, append=True)
-    
-    return df
 
 # ====================
 # VISUALISATION
 # ====================
-def plot_chart(df, symbol):
-    """Crée un graphique interactif Plotly"""
-    fig = make_subplots(rows=2, cols=1, shared_xaxes=True,
-                       vertical_spacing=0.03, subplot_titles=(f'Graphique {symbol}', 'RSI'),
-                       row_width=[0.2, 0.7])
+def plot_chart(df: pd.DataFrame, title: str) -> go.Figure:
+    """Crée un graphique interactif Plotly (prix, EMA, Bollinger, RSI)."""
+    fig = make_subplots(
+        rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.03,
+        subplot_titles=(f"Graphique {title}", "RSI"), row_width=[0.2, 0.7],
+    )
+    fig.add_trace(
+        go.Candlestick(x=df.index, open=df["Open"], high=df["High"], low=df["Low"], close=df["Close"], name="Prix"),
+        row=1, col=1,
+    )
+    emas = (("EMA_20", "blue", "EMA 20"), ("EMA_50", "orange", "EMA 50"), ("EMA_200", "red", "EMA 200"))
+    for col, color, label in emas:
+        if col in df.columns:
+            line = {"color": color, "width": 1}
+            fig.add_trace(go.Scatter(x=df.index, y=df[col], line=line, name=label), row=1, col=1)
 
-    # Candlestick
-    fig.add_trace(go.Candlestick(
-        x=df.index,
-        open=df['Open'],
-        high=df['High'],
-        low=df['Low'],
-        close=df['Close'],
-        name='Prix'
-    ), row=1, col=1)
+    bbu, bbl = find_column(df, "BBU_"), find_column(df, "BBL_")
+    if bbu and bbl:
+        band = {"color": "rgba(173, 216, 230, 0.2)"}
+        fig.add_trace(go.Scatter(x=df.index, y=df[bbu], line=band, name="BB Upper", showlegend=False), row=1, col=1)
+        fig.add_trace(
+            go.Scatter(x=df.index, y=df[bbl], line=band, fill="tonexty", name="BB Lower", showlegend=False),
+            row=1, col=1,
+        )
 
-    # EMA
-    if 'EMA_20' in df.columns:
-        fig.add_trace(go.Scatter(x=df.index, y=df['EMA_20'], line=dict(color='blue', width=1), name='EMA 20'), row=1, col=1)
-    if 'EMA_50' in df.columns:
-        fig.add_trace(go.Scatter(x=df.index, y=df['EMA_50'], line=dict(color='orange', width=1), name='EMA 50'), row=1, col=1)
-    if 'EMA_200' in df.columns:
-        fig.add_trace(go.Scatter(x=df.index, y=df['EMA_200'], line=dict(color='red', width=1), name='EMA 200'), row=1, col=1)
-
-    # Bollinger Bands
-    bbu_col = [col for col in df.columns if col.startswith('BBU_')]
-    bbl_col = [col for col in df.columns if col.startswith('BBL_')]
-
-    if bbu_col and bbl_col:
-        fig.add_trace(go.Scatter(x=df.index, y=df[bbu_col[0]], line=dict(color='rgba(173, 216, 230, 0.2)'), name='BB Upper', showlegend=False), row=1, col=1)
-        fig.add_trace(go.Scatter(x=df.index, y=df[bbl_col[0]], line=dict(color='rgba(173, 216, 230, 0.2)'), fill='tonexty', name='BB Lower', showlegend=False), row=1, col=1)
-
-    # RSI
-    fig.add_trace(go.Scatter(x=df.index, y=df['RSI_14'], line=dict(color='purple', width=1), name='RSI'), row=2, col=1)
-    fig.add_hline(y=70, line_dash="dash", line_color="red", row=2, col=1)
-    fig.add_hline(y=30, line_dash="dash", line_color="green", row=2, col=1)
+    if "RSI_14" in df.columns:
+        rsi_line = {"color": "purple", "width": 1}
+        fig.add_trace(go.Scatter(x=df.index, y=df["RSI_14"], line=rsi_line, name="RSI"), row=2, col=1)
+        fig.add_hline(y=70, line_dash="dash", line_color="red", row=2, col=1)
+        fig.add_hline(y=30, line_dash="dash", line_color="green", row=2, col=1)
 
     fig.update_layout(height=800, xaxis_rangeslider_visible=False, template="plotly_dark")
     return fig
 
+
 # ====================
-# ANALYSE IA
+# ANALYSE
 # ====================
-def generate_ai_analysis(data_summary, timeframe_label):
-    """Génère l'analyse via Mistral/Ollama.
+def analyze_timeframe(symbol: str, tf: str) -> dict[str, Any]:
+    """Télécharge, calcule les indicateurs et demande le commentaire du LLM pour une unité de temps."""
+    with st.status(f"Analyse {tf} en cours...", expanded=True) as status:
+        try:
+            market = fetch_market_data(symbol, tf)
+        except DataError as e:
+            status.update(label=f"{tf} : données indisponibles", state="error")
+            return {"data_error": str(e)}
 
-    Lève LLMUnavailableError si Ollama ne répond pas : l'appelant doit alors
-    afficher un avertissement, jamais présenter l'erreur comme une analyse.
-    """
-    prompt = f"""Tu es un analyste technique expert. Analyse les données suivantes pour le timeframe {timeframe_label}.
+        df = add_indicators(market.bars)
+        try:
+            analysis, llm_error = generate_ai_analysis(build_data_summary(df), tf), None
+            status.update(label=f"Analyse {tf} terminée !", state="complete")
+        except LLMUnavailableError as e:
+            # Mode dégradé : les indicateurs restent affichés, sans analyse IA.
+            analysis, llm_error = None, str(e)
+            status.update(label=f"{tf} : indicateurs calculés, analyse IA indisponible", state="error")
+        return {"market": market, "df": df, "analysis": analysis, "llm_error": llm_error}
 
-Données techniques récentes :
-{data_summary}
 
-Instructions :
-1. Analyse la tendance (EMA 20/50/200).
-2. Analyse le momentum (RSI, MACD).
-3. Identifie les niveaux de support/résistance via Bollinger Bands.
-4. Donne un signal clair : ACHAT, VENTE ou ATTENTE.
-5. Justifie brièvement.
+def format_bar_time(ts: pd.Timestamp, tf: str) -> str:
+    """Date seule en 1d (index naïf de yfinance), sinon date, heure et fuseau."""
+    ts = pd.Timestamp(ts)
+    return f"{ts:%Y-%m-%d}" if tf == "1d" else f"{ts:%Y-%m-%d %H:%M %Z}".strip()
 
-Sois précis, professionnel et concis. Ne mentionne pas que tu es une IA."""
 
-    try:
-        response = ollama.generate(model=OLLAMA_MODEL, prompt=prompt)
-    except (ollama.ResponseError, ollama.RequestError, ConnectionError, httpx.HTTPError) as e:
-        # ResponseError : modèle absent, mémoire insuffisante… ; ConnectionError : serveur injoignable.
-        logger.warning("LLM indisponible (%s, %s) : %s", OLLAMA_MODEL, timeframe_label, e)
-        raise LLMUnavailableError(str(e)) from e
-    text = response['response'].strip()
-    if not text:
-        raise LLMUnavailableError(f"réponse vide du modèle '{OLLAMA_MODEL}'")
-    return text
+def render_timeframe(tf: str, res: dict[str, Any], asset_name: str) -> None:
+    if "data_error" in res:
+        st.error(f"Données indisponibles pour {tf} : {res['data_error']}", icon="🚫")
+        return
 
-def get_data_summary(df):
-    """Prépare un résumé textuel des dernières données pour l'IA"""
-    last_row = df.iloc[-1]
-    prev_row = df.iloc[-2]
-    
-    summary = f"- Prix actuel: {last_row['Close']:.5f}\n"
-    summary += f"- Changement: {((last_row['Close'] - prev_row['Close']) / prev_row['Close'] * 100):.2f}%\n"
-    
-    if 'EMA_20' in last_row: summary += f"- EMA 20: {last_row['EMA_20']:.5f}\n"
-    if 'EMA_50' in last_row: summary += f"- EMA 50: {last_row['EMA_50']:.5f}\n"
-    if 'EMA_200' in last_row: summary += f"- EMA 200: {last_row['EMA_200']:.5f}\n"
-    if 'RSI_14' in last_row: summary += f"- RSI: {last_row['RSI_14']:.2f}\n"
-    if 'MACD_12_26_9' in last_row: summary += f"- MACD: {last_row['MACD_12_26_9']:.5f}\n"
-    if 'MACDs_12_26_9' in last_row: summary += f"- MACD Signal: {last_row['MACDs_12_26_9']:.5f}\n"
-    bbu_col = [col for col in df.columns if col.startswith('BBU_')]
-    bbl_col = [col for col in df.columns if col.startswith('BBL_')]
-    if bbu_col: summary += f"- Bollinger Upper: {last_row[bbu_col[0]]:.5f}\n"
-    if bbl_col: summary += f"- Bollinger Lower: {last_row[bbl_col[0]]:.5f}\n"
-    return summary
+    market: MarketData = res["market"]
+    df: pd.DataFrame = res["df"]
+    open_bar = " — bougie en cours, non utilisée pour les indicateurs" if market.open_bar_dropped else ""
+    st.caption(
+        f"Dernière bougie clôturée : **{format_bar_time(df.index[-1], tf)}** · "
+        f"Dernier prix connu : **{market.last_price:.5f}** ({format_bar_time(market.last_price_time, tf)}{open_bar})"
+    )
+    if missing := missing_indicators(df):
+        st.warning(f"Indicateurs indisponibles : {', '.join(missing)}.", icon="⚠️")
+
+    st.subheader(f"Graphique {tf}")
+    st.plotly_chart(plot_chart(display_window(df, tf), asset_name), width="stretch")
+
+    col1, col2 = st.columns([1, 1])
+    with col1:
+        st.subheader("🤖 Analyse IA")
+        if res["analysis"] is not None:
+            st.markdown(res["analysis"])
+        else:
+            st.warning(
+                f"Analyse IA indisponible : le modèle '{OLLAMA_MODEL}' n'a pas répondu.\n\n"
+                f"Détail : `{res['llm_error']}`\n\n"
+                "Seuls le graphique et les indicateurs sont affichés.",
+                icon="⚠️",
+            )
+    with col2:
+        st.subheader("📄 Données techniques")
+        st.dataframe(df.tail(10), width="stretch")
+
 
 # ====================
 # INTERFACE
@@ -217,8 +144,8 @@ st.title("📊 Trading AI Analyzer PRO")
 
 st.warning(
     "**Outil éducatif — pas un conseil en investissement.** "
-    "Le signal ACHAT / VENTE / ATTENTE est rédigé par un modèle de langage à partir des indicateurs : "
-    "il n'est ni déterministe, ni vérifié, ni backtesté, et la dernière bougie peut être en cours de formation. "
+    "Le signal ACHAT / VENTE / ATTENTE est rédigé par un modèle de langage à partir des indicateurs "
+    "de la dernière bougie clôturée : il n'est ni déterministe, ni vérifié, ni backtesté. "
     "Ne prenez aucune décision de trading sur cette seule base.",
     icon="⚠️",
 )
@@ -228,70 +155,43 @@ with st.sidebar:
     category = st.selectbox("📁 Catégorie", list(ASSETS.keys()))
     asset_name = st.selectbox("📈 Actif", list(ASSETS[category].keys()))
     symbol = ASSETS[category][asset_name]
-    
+
     st.divider()
-    
-    mode = st.radio("🔍 Mode d'analyse", ["Multi-Timeframe (1D, 4H, 15m)", "Timeframe Unique"])
-    
-    selected_tf = None
-    if mode == "Timeframe Unique":
-        selected_tf = st.selectbox("⏱️ Timeframe", ["5m", "15m", "1h", "4h", "1d"])
+
+    mode = st.radio("🔍 Mode d'analyse", [MODE_MULTI, MODE_SINGLE])
+    selected_tf: str = TIMEFRAMES[0]
+    if mode == MODE_SINGLE:
+        selected_tf = st.selectbox("⏱️ Timeframe", TIMEFRAMES) or TIMEFRAMES[0]
 
     st.divider()
     st.markdown("""
     ### ℹ️ À propos
-    Cet outil utilise **yfinance** pour les données réelles et **Ollama (Mistral)** pour l'analyse technique automatisée.
+    Cet outil utilise **yfinance** pour les données et **Ollama (Mistral)** pour commenter les indicateurs.
     """)
 
-if st.button("🚀 Lancer l'analyse", type="primary", use_container_width=True):
-    if mode == "Multi-Timeframe (1D, 4H, 15m)":
-        tfs = ["1d", "4h", "15m"]
-    else:
-        tfs = [selected_tf]
-    
-    results = {}
-    
-    for tf in tfs:
-        with st.status(f"Analyse {tf} en cours...", expanded=True) as status:
-            df = fetch_data(symbol, tf)
-            if df is not None:
-                df = add_indicators(df)
-                summary = get_data_summary(df)
-                try:
-                    analysis, llm_error = generate_ai_analysis(summary, tf), None
-                    status.update(label=f"Analyse {tf} terminée !", state="complete")
-                except LLMUnavailableError as e:
-                    # Mode dégradé : les indicateurs restent affichés, sans analyse IA.
-                    analysis, llm_error = None, str(e)
-                    status.update(label=f"{tf} : indicateurs calculés, analyse IA indisponible", state="error")
-                results[tf] = {"df": df, "analysis": analysis, "llm_error": llm_error}
-            else:
-                status.update(label=f"Erreur pour {tf}", state="error")
-    
-    if results:
-        tabs = st.tabs([f"Analyse {tf}" for tf in results.keys()])
-        for i, (tf, res) in enumerate(results.items()):
-            with tabs[i]:
-                st.subheader(f"Graphique {tf}")
-                st.plotly_chart(plot_chart(res['df'], asset_name), use_container_width=True)
+if st.button("🚀 Lancer l'analyse", type="primary", width="stretch"):
+    tfs = list(MULTI_TIMEFRAMES) if mode == MODE_MULTI else [selected_tf]
+    # Les résultats sont conservés dans session_state : ils survivent aux interactions suivantes.
+    st.session_state["analysis"] = {
+        "asset_name": asset_name,
+        "symbol": symbol,
+        "run_at": pd.Timestamp.now(tz="UTC"),
+        "results": {tf: analyze_timeframe(symbol, tf) for tf in tfs},
+    }
 
-                col1, col2 = st.columns([1, 1])
-                with col1:
-                    st.subheader("🤖 Analyse IA")
-                    if res['analysis'] is not None:
-                        st.markdown(res['analysis'])
-                    else:
-                        st.warning(
-                            f"Analyse IA indisponible : le modèle '{OLLAMA_MODEL}' n'a pas répondu.\n\n"
-                            f"Détail : `{res['llm_error']}`\n\n"
-                            "Seuls le graphique et les indicateurs sont affichés.",
-                            icon="⚠️",
-                        )
-                with col2:
-                    st.subheader("📄 Données techniques")
-                    st.dataframe(res['df'].tail(10))
-    else:
-        st.error("Aucune donnée récupérée. Vérifiez votre connexion ou le symbole.")
+if stored := st.session_state.get("analysis"):
+    if stored["symbol"] != symbol:
+        st.info(
+            f"Résultats affichés pour **{stored['asset_name']}**. "
+            f"Relancez l'analyse pour **{asset_name}**.",
+            icon="ℹ️",
+        )
+    st.caption(f"Analyse de {stored['asset_name']} lancée le {stored['run_at']:%Y-%m-%d %H:%M} UTC.")
+    results: dict[str, dict[str, Any]] = stored["results"]
+    tabs = st.tabs([f"Analyse {tf}" for tf in results])
+    for tab, (tf, res) in zip(tabs, results.items(), strict=True):
+        with tab:
+            render_timeframe(tf, res, stored["asset_name"])
 
 st.markdown("---")
 st.caption(

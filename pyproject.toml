@@ -19,3 +19,34 @@ dependencies = [
     "httpx>=0.27,<1",  # importé directement par app.py (erreurs réseau d'Ollama)
     "numpy>=2.2.6,<3",
 ]
+
+[project.optional-dependencies]
+# Outils de développement ; versions figées dans requirements-dev.txt.
+dev = ["pytest>=9,<10", "ruff>=0.17,<1", "mypy>=2,<3"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+extend-exclude = ["venv", "docs"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "BLE"]
+
+[tool.mypy]
+python_version = "3.12"
+files = ["app.py", "trading_analyzer", "tests"]
+warn_unused_ignores = true
+check_untyped_defs = true
+# Bibliothèques sans annotations de type publiées.
+[[tool.mypy.overrides]]
+module = ["pandas.*", "yfinance.*", "pandas_ta.*", "plotly.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+# Les tests marqués « network » appellent Yahoo : exclus par défaut (pytest -m network pour les lancer).
+addopts = "-m 'not network'"
+markers = ["network: test qui appelle Yahoo Finance (hors CI)"]
+# Avertissements de dépréciation émis par pandas-ta 0.4.x avec pandas 3, hors de notre code.
+filterwarnings = ["ignore::DeprecationWarning:pandas_ta.*", "ignore:.*:FutureWarning:pandas_ta.*"]

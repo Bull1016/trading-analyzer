@@ -12,7 +12,7 @@ Un tableau de bord Streamlit d'**analyse technique** :
 
 **Ce n'est pas un bot de trading.** Le projet ne contient aucune exécution d'ordres, aucun courtier, aucun backtest et aucune gestion du risque.
 
-Tout le code tient aujourd'hui dans `app.py`. L'interface est exécutée au niveau du module : importer `app.py` lance donc l'interface. Les autres fichiers sont la documentation et les scripts d'installation.
+`app.py` ne contient que l'interface Streamlit, exécutée au niveau du module : importer `app.py` lance donc l'interface. La logique testable est dans le paquet `trading_analyzer/` (`config`, `data/`, `indicators`, `llm/`), sans aucun appel `st.*`. Les tests sont dans `tests/`.
 
 L'audit complet et le plan de correction se trouvent dans [docs/AUDIT_2026-12-14.md](docs/AUDIT_2026-12-14.md). Consulte-le avant toute modification d'envergure.
 
@@ -23,10 +23,13 @@ python3.12 -m venv venv && source venv/bin/activate   # Python >= 3.12 requis (p
 pip install -r requirements.txt
 ollama pull mistral                                    # environ 4,5 Gio de RAM libre nécessaires
 streamlit run app.py
-python test_setup.py                                   # vérifie seulement les imports
+python test_setup.py                                   # vérifie Python, les imports et Ollama
+pip install -r requirements-dev.txt
+pytest                                                 # hors réseau ; pytest -m network pour Yahoo réel
+ruff check . && mypy
 ```
 
-Il n'existe pas encore de suite pytest. Pour tester l'interface sans navigateur, utilise `streamlit.testing.v1.AppTest.from_file("app.py")`, en simulant `ollama` via `sys.modules["ollama"]`.
+Les tests d'interface utilisent `streamlit.testing.v1.AppTest` (voir `tests/test_app.py`) : Yahoo est simulé en remplaçant `trading_analyzer.data.yahoo.yf.download`, Ollama en remplaçant `trading_analyzer.llm.client.default_client`. Vide `st.cache_data` entre deux tests.
 
 ## Règles impératives
 
@@ -57,7 +60,7 @@ Il n'existe pas encore de suite pytest. Pour tester l'interface sans navigateur,
 - Fais des changements ciblés. Ne propose pas de réécriture complète quand un correctif suffit.
 - Architecture cible (voir la section 9 de l'audit) : `config`, `data/`, `indicators`, `signals/`, `llm/`, `backtest`, avec `app.py` réduit à l'interface. N'ajoute pas de complexité au-delà.
 - Les fonctions de calcul doivent être pures (sans `st.*` à l'intérieur) pour rester testables.
-- Avant de livrer, lance `ruff check .` et `mypy app.py` quand ils sont configurés.
+- Avant de livrer, lance `ruff check .`, `mypy` et `pytest` (la CI GitHub Actions fait de même).
 
 ## Branches
 

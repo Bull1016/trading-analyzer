@@ -38,10 +38,17 @@ Tableau de bord d'analyse technique combinant des **données de marché Yahoo Fi
 
 ```
 trading-analyzer/
-├── app.py              # Application principale Streamlit
+├── app.py              # Interface Streamlit (uniquement l'interface)
+├── trading_analyzer/   # Logique testable, sans Streamlit
+│   ├── config.py       # Actifs, unités de temps, historiques, réglages Ollama
+│   ├── data/yahoo.py   # Téléchargement Yahoo, bougies clôturées, MIN_BARS
+│   ├── indicators.py   # EMA, RSI, MACD, Bollinger (pandas-ta)
+│   └── llm/            # Prompt et appel d'Ollama
+├── tests/              # Suite pytest (hors réseau ; -m network pour Yahoo réel)
 ├── test_setup.py       # Script de vérification d'installation
-├── pyproject.toml      # Métadonnées et bornes des dépendances
+├── pyproject.toml      # Métadonnées, bornes des dépendances, config ruff/mypy/pytest
 ├── requirements.txt    # Versions figées (à utiliser pour installer)
+├── requirements-dev.txt # Outils de développement figés (pytest, ruff, mypy)
 ├── setup.sh            # Script d'installation (Mac/Linux)
 ├── setup.bat           # Script d'installation (Windows)
 ├── LICENSE             # Licence MIT
@@ -128,6 +135,24 @@ L'application s'ouvre automatiquement sur **http://localhost:8501**
 python test_setup.py
 ```
 
+### Configuration (variables d'environnement)
+
+| Variable | Défaut | Rôle |
+|----------|--------|------|
+| `OLLAMA_MODEL` | `mistral` | Modèle Ollama utilisé |
+| `OLLAMA_HOST` | `http://localhost:11434` | Adresse du serveur Ollama |
+| `OLLAMA_TIMEOUT` | `180` | Délai maximal d'une réponse du LLM, en secondes |
+
+### Tests et contrôles
+
+```bash
+pip install -r requirements-dev.txt
+pytest              # tests hors réseau (Yahoo et Ollama simulés)
+pytest -m network   # tests d'intégration avec Yahoo Finance
+ruff check .
+mypy
+```
+
 ---
 
 ## 💡 Utilisation
@@ -136,7 +161,9 @@ python test_setup.py
 2. **Sélectionner l'actif** — Parmi les actifs disponibles dans la catégorie
 3. **Choisir le mode** — Multi-Timeframe (1D + 4H + 15m simultanés) ou Timeframe Unique
 4. **Lancer l'analyse** — Cliquer sur 🚀 Lancer l'analyse
-5. **Consulter les résultats** — Graphique interactif + analyse IA + tableau de données pour chaque timeframe
+5. **Consulter les résultats** — Graphique interactif + analyse IA + tableau de données pour chaque timeframe. Les résultats restent affichés quand on modifie un réglage ; relancer l'analyse pour les mettre à jour.
+
+Les indicateurs sont calculés sur les **bougies clôturées** uniquement : la bougie en cours de formation est écartée, et le dernier prix connu est affiché à part. L'historique téléchargé (5 ans en 1d, 730 jours en 1h/4h, 60 jours en 5m/15m) est plus long que la fenêtre affichée, pour que l'EMA 200 soit fiable. Un actif qui compte moins de 250 bougies clôturées est refusé avec un message explicite. Les téléchargements sont mis en cache 5 minutes.
 
 ### Ce que contient chaque rapport
 
@@ -155,7 +182,8 @@ python test_setup.py
 | « Analyse IA indisponible » + `Failed to connect to Ollama` | Lancer Ollama : `ollama serve` |
 | « Analyse IA indisponible » + `model 'mistral' not found` | `ollama pull mistral` |
 | « Analyse IA indisponible » + `requires more system memory` | Libérer de la RAM (~4,5 Gio nécessaires) |
-| Données vides pour un actif | Vérifier la connexion internet ou changer de timeframe |
+| « Données indisponibles » | Vérifier la connexion internet ou changer de timeframe ; Yahoo limite parfois le nombre de requêtes |
+| « historique trop court » | L'actif compte moins de 250 bougies clôturées sur cette unité de temps |
 
 ---
 

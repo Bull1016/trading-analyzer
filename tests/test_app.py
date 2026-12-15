@@ -1,0 +1,115 @@
+"""Tests de l'interface avec AppTest : Yahoo et Ollama sont simulés, aucun appel réseau."""
+
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import ollama
+import pandas as pd
+import pytest
+import streamlit as st
+from streamlit.testing.v1 import AppTest
+
+from tests.conftest import as_yfinance, make_ohlcv
+from trading_analyzer.config import BAR_DURATION
+from trading_analyzer.data import yahoo
+from trading_analyzer.llm import client as llm_client
+
+APP_PATH = str(Path(__file__).resolve().parent.parent / "app.py")
+ANALYSIS_TEXT = "Analyse simulée. Signal : ATTENTE"
+
+
+class FakeYahoo:
+    def __init__(self, empty_for: set[str] | None = None) -> None:
+        self.empty_for = empty_for or set()
+        self.calls: list[tuple[str, str]] = []
+
+    def __call__(self, symbol: str, *, interval: str, **_: Any) -> pd.DataFrame:
+        self.calls.append((symbol, interval))
+        if interval in self.empty_for:
+            return pd.DataFrame()
+        # Bougies terminées dans le passé : toutes sont clôturées.
+        freq = BAR_DURATION[interval]
+        end = pd.Timestamp("2026-01-02", tz="UTC")
+        df = make_ohlcv(400, freq=freq, tz="UTC")
+        df.index = pd.date_range(end=end, periods=400, freq=freq)
+        return as_yfinance(df, symbol)
+
+
+class FakeOllama:
+    def __init__(self, error: Exception | None = None) -> None:
+        self.error = error
+
+    def generate(self, model: str = "", prompt: str = "") -> dict[str, str]:
+        if self.error is not None:
+            raise self.error
+        return {"response": ANALYSIS_TEXT}
+
+
+@pytest.fixture(autouse=True)
+def _clear_cache() -> Iterator[None]:
+    st.cache_data.clear()
+    yield
+    st.cache_data.clear()
+
+
+def _run_app(monkeypatch: pytest.MonkeyPatch, yahoo_fake: FakeYahoo, llm: FakeOllama) -> AppTest:
+    monkeypatch.setattr(yahoo.yf, "download", yahoo_fake)
+    monkeypatch.setattr(llm_client, "default_client", lambda: llm)
+    at = AppTest.from_file(APP_PATH, default_timeout=60)
+    at.run()
+    assert not at.exception
+    return at
+
+
+def _click_analyze(at: AppTest) -> None:
+    at.button[0].click().run()
+    assert not at.exception
+
+
+def test_multi_timeframe_creates_three_tabs(monkeypatch: pytest.MonkeyPatch) -> None:
+    yahoo_fake = FakeYahoo()
+    at = _run_app(monkeypatch, yahoo_fake, FakeOllama())
+    _click_analyze(at)
+
+    assert [t.label for t in at.tabs] == ["Analyse 1d", "Analyse 4h", "Analyse 15m"]
+    assert any(ANALYSIS_TEXT in m.value for m in at.markdown)
+    assert [i for _, i in yahoo_fake.calls] == ["1d", "4h", "15m"]
+
+
+def test_results_survive_a_widget_change(monkeypatch: pytest.MonkeyPatch) -> None:
+    at = _run_app(monkeypatch, FakeYahoo(), FakeOllama())
+    _click_analyze(at)
+    first_asset = at.selectbox[1].value
+
+    at.selectbox[1].set_value(at.selectbox[1].options[1]).run()
+
+    assert not at.exception
+    assert len(at.tabs) == 3, "les résultats doivent rester affichés après une interaction"
+    assert any(f"Résultats affichés pour **{first_asset}**" in i.value for i in at.info)
+
+
+def test_data_cache_avoids_second_download(monkeypatch: pytest.MonkeyPatch) -> None:
+    yahoo_fake = FakeYahoo()
+    at = _run_app(monkeypatch, yahoo_fake, FakeOllama())
+    _click_analyze(at)
+    _click_analyze(at)
+    assert len(yahoo_fake.calls) == 3
+
+
+def test_data_error_is_displayed(monkeypatch: pytest.MonkeyPatch) -> None:
+    at = _run_app(monkeypatch, FakeYahoo(empty_for={"4h"}), FakeOllama())
+    _click_analyze(at)
+
+    assert len(at.tabs) == 3
+    assert any("Données indisponibles pour 4h" in e.value for e in at.error)
+
+
+def test_llm_error_is_a_warning_not_an_analysis(monkeypatch: pytest.MonkeyPatch) -> None:
+    error = ollama.ResponseError("model requires more system memory")
+    at = _run_app(monkeypatch, FakeYahoo(), FakeOllama(error=error))
+    _click_analyze(at)
+
+    assert any("Analyse IA indisponible" in w.value for w in at.warning)
+    assert not any(ANALYSIS_TEXT in m.value for m in at.markdown)
+    assert not any("more system memory" in m.value for m in at.markdown)
