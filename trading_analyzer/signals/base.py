@@ -55,4 +55,14 @@ class Strategy(Protocol):
 
     name: str
 
-    def evaluate(self, df: pd.DataFrame) -> Signal: ...
+    def evaluate(self, df: pd.DataFrame) -> Signal:
+        """Signal détaillé sur la dernière bougie de `df`."""
+        ...
+
+    def directions(self, df: pd.DataFrame) -> pd.Series:
+        """Direction sur chaque bougie, avec les seules données ≤ t (pour le backtest).
+
+        Valeurs : 1.0 (ACHAT), -1.0 (VENTE), 0.0 (ATTENTE), NaN (indicateurs indisponibles).
+        Doit coïncider avec `evaluate` appliqué à chaque préfixe de `df`.
+        """
+        ...

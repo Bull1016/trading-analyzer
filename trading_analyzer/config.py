@@ -94,6 +94,20 @@ OLLAMA_TIMEOUT = float(os.environ.get("OLLAMA_TIMEOUT", "180"))
 ATR_STOP_MULTIPLE = 1.5
 ATR_TARGET_MULTIPLE = 3.0
 
+# Coût supposé par ordre (spread + commission + glissement), en fraction du prix, appliqué
+# à l'entrée et à la sortie de chaque trade du backtest (audit A14). Ordres de grandeur
+# pour un particulier ; ajustables dans l'interface.
+COST_PER_SIDE: dict[str, float] = {
+    "Forex": 0.0002,  # ~1 pip de spread sur EUR/USD, plus glissement
+    "Crypto": 0.001,  # frais « taker » courants d'une plateforme
+    "Actions": 0.001,  # commission et spread d'un courtier en ligne
+    "Indices": 0.0005,  # CFD ou ETF répliquant l'indice
+}
+
+# Journal SQLite des analyses (audit A15). Variable d'environnement lue à chaque écriture.
+JOURNAL_ENV_VAR = "TRADING_ANALYZER_JOURNAL"
+DEFAULT_JOURNAL_PATH = "journal/analyses.sqlite3"
+
 # Bornes du RSI pour le déclencheur de la stratégie « tendance + momentum ».
 RSI_OVERBOUGHT = 70.0
 RSI_OVERSOLD = 30.0

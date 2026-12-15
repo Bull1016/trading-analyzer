@@ -1,8 +1,12 @@
 """Fixtures communes : bougies synthétiques, sans réseau."""
 
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
+
+from trading_analyzer.config import JOURNAL_ENV_VAR
 
 
 def make_ohlcv(n: int = 300, *, freq: str = "1D", tz: str | None = None, seed: int = 0) -> pd.DataFrame:
@@ -29,3 +33,11 @@ def as_yfinance(df: pd.DataFrame, symbol: str = "TEST") -> pd.DataFrame:
 @pytest.fixture
 def ohlcv() -> pd.DataFrame:
     return make_ohlcv()
+
+
+@pytest.fixture(autouse=True)
+def _isolated_journal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Chaque test écrit dans un journal temporaire, jamais dans celui du projet."""
+    path = tmp_path / "journal.sqlite3"
+    monkeypatch.setenv(JOURNAL_ENV_VAR, str(path))
+    return path

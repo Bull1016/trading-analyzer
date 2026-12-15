@@ -111,6 +111,28 @@ class TrendMomentumStrategy:
         risk = risk_levels(direction, close, _value(last, df, "ATRr_14"))
         return Signal(self.name, direction, as_of, close, conditions=conditions, risk=risk)
 
+    def directions(self, df: pd.DataFrame) -> pd.Series:
+        """Mêmes règles que `evaluate`, vectorisées sur toutes les bougies (indicateurs causaux)."""
+        cols = {label: find_column(df, prefix) for label, prefix in REQUIRED.items()}
+        if any(c is None for c in cols.values()):
+            return pd.Series(float("nan"), index=df.index)
+        v = {label: df[c].astype(float) for label, c in cols.items() if c is not None}
+        close = df["Close"].astype(float)
+        ema50, ema200, rsi = v["EMA 50"], v["EMA 200"], v["RSI 14"]
+        macd, macd_signal = v["MACD"], v["MACD Signal"]
+
+        bullish = (
+            (close > ema200) & (ema50 > ema200) & (macd > macd_signal) & (rsi >= RSI_MIDLINE) & (rsi < RSI_OVERBOUGHT)
+        )
+        bearish = (
+            (close < ema200) & (ema50 < ema200) & (macd < macd_signal) & (rsi > RSI_OVERSOLD) & (rsi <= RSI_MIDLINE)
+        )
+        out = pd.Series(0.0, index=df.index)
+        out[bullish] = 1.0
+        out[bearish] = -1.0
+        out[pd.concat(v.values(), axis=1).isna().any(axis=1)] = float("nan")
+        return out
+
 
 DEFAULT_STRATEGY = TrendMomentumStrategy()
 

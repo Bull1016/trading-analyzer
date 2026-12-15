@@ -5,6 +5,8 @@ paquet `trading_analyzer`. Importer ce module lance l'interface.
 """
 
 import logging
+import sqlite3
+import uuid
 from typing import Any
 
 import pandas as pd
@@ -12,10 +14,13 @@ import plotly.graph_objects as go
 import streamlit as st
 from plotly.subplots import make_subplots
 
+from trading_analyzer import journal
+from trading_analyzer.backtest import MIN_TRADES_FOR_STATS, BacktestResult, run_backtest, trades_frame
 from trading_analyzer.config import (
     ASSETS,
     ATR_STOP_MULTIPLE,
     ATR_TARGET_MULTIPLE,
+    COST_PER_SIDE,
     DATA_CACHE_TTL,
     MULTI_TIMEFRAMES,
     OLLAMA_MODEL,
@@ -87,8 +92,31 @@ def plot_chart(df: pd.DataFrame, title: str) -> go.Figure:
 # ====================
 # ANALYSE
 # ====================
-def analyze_timeframe(symbol: str, asset_name: str, tf: str) -> dict[str, Any]:
-    """Télécharge, calcule indicateurs et signal, puis demande au LLM de l'expliquer."""
+def record_in_journal(
+    run_id: str, asset_name: str, symbol: str, tf: str, signal: Signal, facts: dict[str, Any],
+    explanation: Explanation | None, llm_error: str | None,
+) -> str | None:
+    """Ajoute l'analyse au journal SQLite ; renvoie le message d'erreur si l'écriture échoue."""
+    entry = journal.JournalEntry(
+        run_id=run_id, asset_name=asset_name, symbol=symbol, interval=tf, signal=signal, facts=facts,
+        llm_model=OLLAMA_MODEL,
+        llm_source=explanation.source if explanation else "indisponible",
+        explanation=explanation.text if explanation else None,
+        llm_raw_response=explanation.raw if explanation else None,
+        llm_rejection=explanation.rejection if explanation else None,
+        llm_error=llm_error,
+    )
+    try:
+        journal.record(entry)
+    except (sqlite3.Error, OSError) as e:
+        # Le journal ne doit jamais empêcher l'affichage de l'analyse.
+        logger.warning("Écriture du journal impossible : %s", e)
+        return str(e)
+    return None
+
+
+def analyze_timeframe(symbol: str, asset_name: str, tf: str, *, run_id: str, cost: float) -> dict[str, Any]:
+    """Télécharge, calcule indicateurs, signal et backtest, demande au LLM d'expliquer, puis journalise."""
     with st.status(f"Analyse {tf} en cours...", expanded=True) as status:
         try:
             market = fetch_market_data(symbol, tf)
@@ -108,7 +136,16 @@ def analyze_timeframe(symbol: str, asset_name: str, tf: str) -> dict[str, Any]:
             # Mode dégradé : signal et indicateurs restent affichés, sans explication IA.
             explanation, llm_error = None, str(e)
             status.update(label=f"{tf} : signal calculé, explication IA indisponible", state="error")
-        return {"market": market, "df": df, "signal": signal, "explanation": explanation, "llm_error": llm_error}
+        backtest: BacktestResult | None
+        try:
+            backtest, backtest_error = run_backtest(df, cost_per_side=cost), None
+        except ValueError as e:
+            backtest, backtest_error = None, str(e)
+        journal_error = record_in_journal(run_id, asset_name, symbol, tf, signal, facts, explanation, llm_error)
+        return {
+            "market": market, "df": df, "signal": signal, "explanation": explanation, "llm_error": llm_error,
+            "backtest": backtest, "backtest_error": backtest_error, "journal_error": journal_error,
+        }
 
 
 def format_bar_time(ts: pd.Timestamp, tf: str) -> str:
@@ -156,6 +193,48 @@ def render_explanation(res: dict[str, Any]) -> None:
     st.markdown(explanation.text)
 
 
+def _pct(x: float | None) -> str:
+    return "—" if x is None else f"{x * 100:+.1f} %"
+
+
+def render_backtest(res: dict[str, Any], tf: str) -> None:
+    """Rapport de backtest de la stratégie sur l'historique téléchargé (audit A14)."""
+    st.subheader("🧪 Backtest de la stratégie")
+    result: BacktestResult | None = res["backtest"]
+    if result is None:
+        st.warning(f"Backtest impossible : {res['backtest_error']}", icon="⚠️")
+        return
+    m = result.metrics
+    st.caption(
+        f"{result.strategy} · {format_bar_time(result.start, tf)} → {format_bar_time(result.end, tf)} · "
+        f"coût de {result.cost_per_side * 100:.3g} % par ordre (entrée et sortie). Signal sur la clôture, "
+        "entrée à l'ouverture suivante, sortie au stop ou à l'objectif ATR (stop retenu si les deux sont "
+        "touchés dans la même bougie) ou au signal opposé. Performances passées : aucune garantie."
+    )
+    if m.trades < MIN_TRADES_FOR_STATS:
+        st.warning(
+            f"Seulement {m.trades} trade(s) : échantillon trop petit pour conclure "
+            f"(au moins {MIN_TRADES_FOR_STATS} conseillés).",
+            icon="⚠️",
+        )
+    c1, c2, c3, c4, c5 = st.columns(5)
+    c1.metric("Trades", m.trades)
+    c2.metric("Réussite", "—" if m.win_rate is None else f"{m.win_rate * 100:.0f} %")
+    c3.metric("Profit factor", "—" if m.profit_factor is None else f"{m.profit_factor:.2f}")
+    c4.metric("Espérance / trade", _pct(m.expectancy))
+    c5.metric("Sharpe (annualisé)", "—" if m.sharpe is None else f"{m.sharpe:.2f}")
+    c1, c2, c3, c4, c5 = st.columns(5)
+    c1.metric("Rendement", _pct(m.total_return))
+    c2.metric("Drawdown max", _pct(m.max_drawdown))
+    c3.metric("Exposition", f"{m.exposure * 100:.0f} %")
+    c4.metric("Achat-conservation", _pct(m.buy_hold_return))
+    c5.metric("Drawdown achat-cons.", _pct(m.buy_hold_max_drawdown))
+    st.line_chart(pd.concat([result.equity, result.buy_hold], axis=1), height=250)
+    if result.trades:
+        with st.expander(f"Détail des {m.trades} trades"):
+            st.dataframe(trades_frame(result), width="stretch", hide_index=True)
+
+
 def render_timeframe(tf: str, res: dict[str, Any], asset_name: str) -> None:
     if "data_error" in res:
         st.error(f"Données indisponibles pour {tf} : {res['data_error']}", icon="🚫")
@@ -183,6 +262,10 @@ def render_timeframe(tf: str, res: dict[str, Any], asset_name: str) -> None:
         st.subheader("📄 Données techniques")
         st.dataframe(df.tail(10), width="stretch")
 
+    render_backtest(res, tf)
+    if res["journal_error"]:
+        st.warning(f"Analyse non enregistrée dans le journal : {res['journal_error']}", icon="⚠️")
+
 
 def render_synthesis(results: dict[str, dict[str, Any]]) -> None:
     """Synthèse multi-timeframe déterministe : biais de fond, confirmation, conflit."""
@@ -205,8 +288,9 @@ st.title("📊 Trading AI Analyzer PRO")
 st.warning(
     "**Outil éducatif — pas un conseil en investissement.** "
     "Le signal ACHAT / VENTE / ATTENTE est calculé par des règles fixes sur la dernière bougie clôturée ; "
-    "le modèle de langage ne fait que l'expliquer. Ces règles n'ont **pas été backtestées** : "
-    "rien ne montre qu'elles battent le hasard. Ne prenez aucune décision de trading sur cette seule base.",
+    "le modèle de langage ne fait que l'expliquer. Le backtest affiché porte sur un historique court "
+    "(limites Yahoo) et des coûts supposés : un résultat passé, même favorable, ne garantit rien. "
+    "Ne prenez aucune décision de trading sur cette seule base.",
     icon="⚠️",
 )
 
@@ -223,6 +307,14 @@ with st.sidebar:
     if mode == MODE_SINGLE:
         selected_tf = st.selectbox("⏱️ Timeframe", TIMEFRAMES) or TIMEFRAMES[0]
 
+    cost_pct = st.number_input(
+        "💸 Coût par ordre du backtest (%)",
+        min_value=0.0, max_value=5.0, step=0.01, format="%.3f",
+        value=COST_PER_SIDE[category] * 100,
+        key=f"cost_{category}",  # valeur par défaut propre à chaque catégorie
+        help="Spread, commission et glissement supposés, prélevés à l'entrée et à la sortie de chaque trade.",
+    )
+
     st.divider()
     st.markdown("""
     ### ℹ️ À propos
@@ -233,11 +325,14 @@ with st.sidebar:
 if st.button("🚀 Lancer l'analyse", type="primary", width="stretch"):
     tfs = list(MULTI_TIMEFRAMES) if mode == MODE_MULTI else [selected_tf]
     # Les résultats sont conservés dans session_state : ils survivent aux interactions suivantes.
+    run_id = uuid.uuid4().hex
     st.session_state["analysis"] = {
         "asset_name": asset_name,
         "symbol": symbol,
         "run_at": pd.Timestamp.now(tz="UTC"),
-        "results": {tf: analyze_timeframe(symbol, asset_name, tf) for tf in tfs},
+        "results": {
+            tf: analyze_timeframe(symbol, asset_name, tf, run_id=run_id, cost=cost_pct / 100) for tf in tfs
+        },
     }
 
 if stored := st.session_state.get("analysis"):
@@ -255,6 +350,13 @@ if stored := st.session_state.get("analysis"):
     for tab, (tf, res) in zip(tabs, results.items(), strict=True):
         with tab:
             render_timeframe(tf, res, stored["asset_name"])
+
+with st.expander("🗂️ Journal des analyses"):
+    st.caption(f"Ajout seul, dans `{journal.journal_path()}`. Les 50 dernières analyses :")
+    try:
+        st.dataframe(journal.read_recent(50), width="stretch", hide_index=True)
+    except (sqlite3.Error, OSError) as e:
+        st.warning(f"Journal illisible : {e}", icon="⚠️")
 
 st.markdown("---")
 st.caption(

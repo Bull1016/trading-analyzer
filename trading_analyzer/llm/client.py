@@ -47,6 +47,8 @@ class Explanation:
     source: Literal["llm", "gabarit"]
     rejection: str | None = None
     """Raison du rejet de la réponse du LLM quand le texte vient du gabarit."""
+    raw: str | None = None
+    """Réponse brute du modèle, conservée pour le journal (audit A15)."""
 
 
 class LLMClient(Protocol):
@@ -101,12 +103,12 @@ def explain_signal(
     if not raw:
         raise LLMUnavailableError(f"réponse vide du modèle '{model}'")
 
-    # Traçabilité : entrée, réponse et modèle sont journalisés (journal persistant prévu en A15).
+    # Traçabilité : entrée, réponse et modèle sont aussi conservés dans le journal SQLite (A15).
     logger.info(
         "LLM %s, %s : faits=%s réponse=%s", model, interval, json.dumps(facts, ensure_ascii=False, default=str), raw
     )
     parsed, rejection = _validate(raw, signal)
     if parsed is None:
         logger.warning("Réponse du LLM rejetée (%s, %s) : %s", model, interval, rejection)
-        return Explanation(fallback_explanation(signal), "gabarit", rejection)
-    return Explanation(parsed.explication.strip(), "llm")
+        return Explanation(fallback_explanation(signal), "gabarit", rejection, raw)
+    return Explanation(parsed.explication.strip(), "llm", raw=raw)

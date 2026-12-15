@@ -37,3 +37,6 @@ Thumbs.db
 *.tmp
 *.bak
 *.log
+
+# Journal SQLite des analyses (données locales)
+journal/

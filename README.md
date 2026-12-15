@@ -7,7 +7,7 @@
 
 Tableau de bord d'analyse technique combinant des **données de marché Yahoo Finance** (yfinance) un **signal calculé par des règles fixes** et une **explication rédigée par un LLM local** (Ollama / Mistral), sur Forex, Crypto, Actions et Indices. Gratuit ; le LLM tourne en local.
 
-> ⚠️ **Outil éducatif, pas un conseil en investissement.** Le signal ACHAT / VENTE / ATTENTE est calculé par des règles fixes et reproductibles, mais ces règles **n'ont pas été backtestées** : rien ne montre qu'elles battent le hasard. Ce n'est pas un bot de trading : aucun ordre n'est passé.
+> ⚠️ **Outil éducatif, pas un conseil en investissement.** Le signal ACHAT / VENTE / ATTENTE est calculé par des règles fixes et reproductibles, et un backtest coûts inclus est affiché, mais il porte sur un historique court (limites Yahoo) : un résultat passé, même favorable, ne garantit rien. Ce n'est pas un bot de trading : aucun ordre n'est passé.
 
 ---
 
@@ -16,6 +16,8 @@ Tableau de bord d'analyse technique combinant des **données de marché Yahoo Fi
 - 📈 **Données de marché** — Bougies OHLCV Yahoo Finance via `yfinance` (source non officielle, cotations possiblement différées selon la place ; la dernière bougie peut être en cours de formation)
 - 🔢 **Indicateurs techniques** — EMA 20/50/200, RSI 14, MACD, Bandes de Bollinger et ATR 14 calculés via `pandas-ta`
 - 🎯 **Signal déterministe** — Stratégie « tendance EMA + momentum » : ACHAT si clôture > EMA 200, EMA 50 > EMA 200, MACD > signal et RSI dans [50, 70[ ; VENTE en miroir ; ATTENTE sinon. Stop à 1,5 ATR et objectif à 3 ATR, hors coûts
+- 🧪 **Backtest coûts inclus** — La stratégie est rejouée sur tout l'historique téléchargé : signal sur la clôture, entrée à l'ouverture suivante, sortie au stop ou à l'objectif ATR (le stop l'emporte si les deux sont touchés dans la même bougie) ou au signal opposé, coût par ordre réglable. Métriques : nombre de trades, taux de réussite, profit factor, espérance, rendement, drawdown maximal, Sharpe, exposition, comparaison à l'achat-conservation
+- 🗂️ **Journal des analyses** — Chaque analyse est ajoutée à une base SQLite locale en ajout seul (`journal/analyses.sqlite3`) : signal, niveaux, faits transmis au LLM, réponse brute et modèle utilisé
 - 📊 **Graphiques interactifs** — Chandeliers japonais + indicateurs superposés via `Plotly`
 - 🤖 **Explication IA** — **Mistral** (via Ollama, en local) reçoit les faits calculés en JSON et explique le signal, sans le décider : sortie JSON imposée, `temperature=0`. Une réponse qui contredit le signal calculé est rejetée et remplacée par un texte généré par gabarit. Si Ollama est indisponible, un avertissement s'affiche ; le signal et les indicateurs restent présentés
 - 🗂️ **Plusieurs timeframes** — 1d / 4h / 15m avec une synthèse déterministe (le biais vient du 1d ; le 4h et le 15m confirment l'entrée ; un conflit est signalé), ou timeframe unique (5m, 15m, 1h, 4h, 1d)
@@ -45,7 +47,9 @@ trading-analyzer/
 │   ├── data/yahoo.py   # Téléchargement Yahoo, bougies clôturées, MIN_BARS
 │   ├── indicators.py   # EMA, RSI, MACD, Bollinger, ATR (pandas-ta)
 │   ├── signals/        # Signal déterministe, stop/objectif ATR, synthèse multi-timeframe
-│   └── llm/            # Faits JSON, prompt et appel d'Ollama (explication du signal)
+│   ├── llm/            # Faits JSON, prompt et appel d'Ollama (explication du signal)
+│   ├── backtest.py     # Backtest coûts inclus, métriques, rapport en ligne de commande
+│   └── journal.py      # Journal SQLite des analyses (ajout seul)
 ├── tests/              # Suite pytest (hors réseau ; -m network pour Yahoo réel)
 ├── test_setup.py       # Script de vérification d'installation
 ├── pyproject.toml      # Métadonnées, bornes des dépendances, config ruff/mypy/pytest
@@ -144,6 +148,7 @@ python test_setup.py
 | `OLLAMA_MODEL` | `mistral` | Modèle Ollama utilisé |
 | `OLLAMA_HOST` | `http://localhost:11434` | Adresse du serveur Ollama |
 | `OLLAMA_TIMEOUT` | `180` | Délai maximal d'une réponse du LLM, en secondes |
+| `TRADING_ANALYZER_JOURNAL` | `journal/analyses.sqlite3` | Chemin du journal SQLite des analyses |
 
 ### Tests et contrôles
 
@@ -154,6 +159,15 @@ pytest -m network   # tests d'intégration avec Yahoo Finance
 ruff check .
 mypy
 ```
+
+### Rapport de backtest par actif
+
+```bash
+python -m trading_analyzer.backtest --interval 1d                     # tous les actifs
+python -m trading_analyzer.backtest --interval 4h --category Crypto --cost 0.1   # coût par ordre en %
+```
+
+Sans `--cost`, le coût par ordre dépend de la catégorie : 0,02 % (Forex), 0,1 % (Crypto, Actions), 0,05 % (Indices).
 
 ---
 
@@ -173,6 +187,7 @@ Les indicateurs sont calculés sur les **bougies clôturées** uniquement : la b
 - **Signal calculé** — ACHAT / VENTE / ATTENTE, règles vérifiées ou non, stop, objectif et ratio gain/risque
 - **Explication IA** — Lecture du signal par le LLM, à partir des seuls faits calculés
 - **Tableau de données** — Les 10 dernières bougies avec tous les indicateurs calculés
+- **Backtest** — Métriques, courbe de capital comparée à l'achat-conservation et détail des trades ; un avertissement s'affiche sous 30 trades
 
 ---
 
@@ -194,11 +209,12 @@ Les indicateurs sont calculés sur les **bougies clôturées** uniquement : la b
 ## 🚀 Améliorations futures
 
 - [ ] Reconnaissance de patterns graphiques (Head & Shoulders, Double Bottom…)
-- [ ] Sauvegarde de l'historique d'analyses
+- [x] Sauvegarde de l'historique d'analyses (journal SQLite)
 - [ ] Export des analyses en PDF
 - [ ] Support de modèles alternatifs (LLaMA 3, Gemma…)
 - [ ] Alertes prix configurables
-- [ ] Backtesting des signaux générés
+- [x] Backtesting des signaux générés
+- [ ] Validation *walk-forward* et stratégies alternatives
 
 ---
 
@@ -216,7 +232,7 @@ Les contributions sont les bienvenues ! Pour contribuer :
 
 ## ⚠️ Avertissement légal
 
-Cette application est à titre **éducatif uniquement**. Ne l'utilisez pas comme conseil d'investissement. Les signaux sont calculés par des règles fixes qui n'ont pas été backtestées, et leur explication est rédigée par un modèle de langage. Les données Yahoo Finance ne sont pas garanties (source non officielle, délais possibles). Toute décision de trading doit être validée par un analyste humain qualifié.
+Cette application est à titre **éducatif uniquement**. Ne l'utilisez pas comme conseil d'investissement. Les signaux sont calculés par des règles fixes, dont le backtest sur un historique court ne garantit aucune performance future, et leur explication est rédigée par un modèle de langage. Les données Yahoo Finance ne sont pas garanties (source non officielle, délais possibles). Toute décision de trading doit être validée par un analyste humain qualifié.
 
 ---
 
