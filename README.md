@@ -5,19 +5,20 @@
 [![Ollama](https://img.shields.io/badge/Ollama-Mistral-black?logo=ollama&logoColor=white)](https://ollama.com)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-Tableau de bord d'analyse technique combinant des **données de marché Yahoo Finance** (yfinance) et un **commentaire rédigé par un LLM local** (Ollama / Mistral), sur Forex, Crypto, Actions et Indices. Gratuit ; le LLM tourne en local.
+Tableau de bord d'analyse technique combinant des **données de marché Yahoo Finance** (yfinance) un **signal calculé par des règles fixes** et une **explication rédigée par un LLM local** (Ollama / Mistral), sur Forex, Crypto, Actions et Indices. Gratuit ; le LLM tourne en local.
 
-> ⚠️ **Outil éducatif, pas un conseil en investissement.** Le signal ACHAT / VENTE / ATTENTE est rédigé par un modèle de langage : il n'est ni déterministe, ni vérifié, ni backtesté. Ce n'est pas un bot de trading : aucun ordre n'est passé.
+> ⚠️ **Outil éducatif, pas un conseil en investissement.** Le signal ACHAT / VENTE / ATTENTE est calculé par des règles fixes et reproductibles, mais ces règles **n'ont pas été backtestées** : rien ne montre qu'elles battent le hasard. Ce n'est pas un bot de trading : aucun ordre n'est passé.
 
 ---
 
 ## ✨ Fonctionnalités
 
 - 📈 **Données de marché** — Bougies OHLCV Yahoo Finance via `yfinance` (source non officielle, cotations possiblement différées selon la place ; la dernière bougie peut être en cours de formation)
-- 🔢 **Indicateurs techniques** — EMA 20/50/200, RSI 14, MACD, Bandes de Bollinger calculés via `pandas-ta`
+- 🔢 **Indicateurs techniques** — EMA 20/50/200, RSI 14, MACD, Bandes de Bollinger et ATR 14 calculés via `pandas-ta`
+- 🎯 **Signal déterministe** — Stratégie « tendance EMA + momentum » : ACHAT si clôture > EMA 200, EMA 50 > EMA 200, MACD > signal et RSI dans [50, 70[ ; VENTE en miroir ; ATTENTE sinon. Stop à 1,5 ATR et objectif à 3 ATR, hors coûts
 - 📊 **Graphiques interactifs** — Chandeliers japonais + indicateurs superposés via `Plotly`
-- 🤖 **Commentaire IA** — Texte généré par **Mistral** via Ollama, en local. Si Ollama est indisponible, un avertissement s'affiche et seuls le graphique et les indicateurs sont présentés
-- 🗂️ **Plusieurs timeframes** — 1d / 4h / 15m côte à côte (trois analyses indépendantes, sans synthèse entre elles) ou timeframe unique (5m, 15m, 1h, 4h, 1d)
+- 🤖 **Explication IA** — **Mistral** (via Ollama, en local) reçoit les faits calculés en JSON et explique le signal, sans le décider : sortie JSON imposée, `temperature=0`. Une réponse qui contredit le signal calculé est rejetée et remplacée par un texte généré par gabarit. Si Ollama est indisponible, un avertissement s'affiche ; le signal et les indicateurs restent présentés
+- 🗂️ **Plusieurs timeframes** — 1d / 4h / 15m avec une synthèse déterministe (le biais vient du 1d ; le 4h et le 15m confirment l'entrée ; un conflit est signalé), ou timeframe unique (5m, 15m, 1h, 4h, 1d)
 - 🌍 **Large couverture** — 4 catégories d'actifs : Forex, Crypto, Actions (US & FR), Indices
 - 🔒 **Confidentialité** — Le LLM tourne en local : aucune donnée n'est envoyée à un service d'IA. En revanche, chaque analyse interroge Yahoo Finance, qui reçoit le symbole demandé et votre adresse IP
 
@@ -42,8 +43,9 @@ trading-analyzer/
 ├── trading_analyzer/   # Logique testable, sans Streamlit
 │   ├── config.py       # Actifs, unités de temps, historiques, réglages Ollama
 │   ├── data/yahoo.py   # Téléchargement Yahoo, bougies clôturées, MIN_BARS
-│   ├── indicators.py   # EMA, RSI, MACD, Bollinger (pandas-ta)
-│   └── llm/            # Prompt et appel d'Ollama
+│   ├── indicators.py   # EMA, RSI, MACD, Bollinger, ATR (pandas-ta)
+│   ├── signals/        # Signal déterministe, stop/objectif ATR, synthèse multi-timeframe
+│   └── llm/            # Faits JSON, prompt et appel d'Ollama (explication du signal)
 ├── tests/              # Suite pytest (hors réseau ; -m network pour Yahoo réel)
 ├── test_setup.py       # Script de vérification d'installation
 ├── pyproject.toml      # Métadonnées, bornes des dépendances, config ruff/mypy/pytest
@@ -161,14 +163,15 @@ mypy
 2. **Sélectionner l'actif** — Parmi les actifs disponibles dans la catégorie
 3. **Choisir le mode** — Multi-Timeframe (1D + 4H + 15m simultanés) ou Timeframe Unique
 4. **Lancer l'analyse** — Cliquer sur 🚀 Lancer l'analyse
-5. **Consulter les résultats** — Graphique interactif + analyse IA + tableau de données pour chaque timeframe. Les résultats restent affichés quand on modifie un réglage ; relancer l'analyse pour les mettre à jour.
+5. **Consulter les résultats** — Signal calculé + graphique interactif + explication IA + tableau de données pour chaque timeframe. Les résultats restent affichés quand on modifie un réglage ; relancer l'analyse pour les mettre à jour.
 
 Les indicateurs sont calculés sur les **bougies clôturées** uniquement : la bougie en cours de formation est écartée, et le dernier prix connu est affiché à part. L'historique téléchargé (5 ans en 1d, 730 jours en 1h/4h, 60 jours en 5m/15m) est plus long que la fenêtre affichée, pour que l'EMA 200 soit fiable. Un actif qui compte moins de 250 bougies clôturées est refusé avec un message explicite. Les téléchargements sont mis en cache 5 minutes.
 
 ### Ce que contient chaque rapport
 
 - **Graphique** — Chandeliers + EMA 20/50/200 + Bandes de Bollinger + RSI
-- **Analyse IA** — Tendance, momentum, niveaux clés et signal ACHAT / VENTE / ATTENTE
+- **Signal calculé** — ACHAT / VENTE / ATTENTE, règles vérifiées ou non, stop, objectif et ratio gain/risque
+- **Explication IA** — Lecture du signal par le LLM, à partir des seuls faits calculés
 - **Tableau de données** — Les 10 dernières bougies avec tous les indicateurs calculés
 
 ---
@@ -179,10 +182,11 @@ Les indicateurs sont calculés sur les **bougies clôturées** uniquement : la b
 |--------|----------|
 | `ModuleNotFoundError` | `pip install -r requirements.txt` |
 | `pip install` échoue sur `pandas-ta` | Utiliser Python 3.12 ou plus récent |
-| « Analyse IA indisponible » + `Failed to connect to Ollama` | Lancer Ollama : `ollama serve` |
-| « Analyse IA indisponible » + `model 'mistral' not found` | `ollama pull mistral` |
-| « Analyse IA indisponible » + `requires more system memory` | Libérer de la RAM (~4,5 Gio nécessaires) |
+| « Explication IA indisponible » + `Failed to connect to Ollama` | Lancer Ollama : `ollama serve` |
+| « Explication IA indisponible » + `model 'mistral' not found` | `ollama pull mistral` |
+| « Explication IA indisponible » + `requires more system memory` | Libérer de la RAM (~4,5 Gio nécessaires) |
 | « Données indisponibles » | Vérifier la connexion internet ou changer de timeframe ; Yahoo limite parfois le nombre de requêtes |
+| « Réponse du modèle rejetée » | Le LLM a renvoyé un JSON invalide ou un autre signal que le signal calculé ; l'explication par gabarit est affichée à la place |
 | « historique trop court » | L'actif compte moins de 250 bougies clôturées sur cette unité de temps |
 
 ---
@@ -212,7 +216,7 @@ Les contributions sont les bienvenues ! Pour contribuer :
 
 ## ⚠️ Avertissement légal
 
-Cette application est à titre **éducatif uniquement**. Ne l'utilisez pas comme conseil d'investissement. Les signaux générés par l'IA sont automatiques, non déterministes, non vérifiés et non backtestés. Les données Yahoo Finance ne sont pas garanties (source non officielle, délais possibles). Toute décision de trading doit être validée par un analyste humain qualifié.
+Cette application est à titre **éducatif uniquement**. Ne l'utilisez pas comme conseil d'investissement. Les signaux sont calculés par des règles fixes qui n'ont pas été backtestées, et leur explication est rédigée par un modèle de langage. Les données Yahoo Finance ne sont pas garanties (source non officielle, délais possibles). Toute décision de trading doit être validée par un analyste humain qualifié.
 
 ---
 

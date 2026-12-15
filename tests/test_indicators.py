@@ -40,7 +40,8 @@ def test_find_column_by_prefix(ohlcv: pd.DataFrame) -> None:
     df = add_indicators(ohlcv)
     upper = find_column(df, "BBU_")
     assert upper is not None and upper.startswith("BBU_20")
-    assert find_column(df, "ATR_") is None
+    assert find_column(df, "STOCH_") is None
+    assert find_column(df, "ATRr_") == "ATRr_14"
 
 
 def test_no_missing_indicator_on_long_history(ohlcv: pd.DataFrame) -> None:
@@ -50,7 +51,7 @@ def test_no_missing_indicator_on_long_history(ohlcv: pd.DataFrame) -> None:
 @pytest.mark.parametrize(
     ("n", "expected_missing"),
     [
-        (30, ["EMA 50", "EMA 200", "MACD", "MACD Signal"]),
+        (30, ["EMA 50", "EMA 200", "MACD", "MACD Signal", "MACD Histogramme"]),
         (40, ["EMA 50", "EMA 200"]),
         (100, ["EMA 200"]),
     ],

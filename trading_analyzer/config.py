@@ -89,3 +89,17 @@ DATA_CACHE_TTL = 300
 OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "mistral")
 OLLAMA_HOST: str | None = os.environ.get("OLLAMA_HOST") or None
 OLLAMA_TIMEOUT = float(os.environ.get("OLLAMA_TIMEOUT", "180"))
+
+# Niveaux de risque des signaux (audit A13) : stop et objectif en multiples de l'ATR 14.
+ATR_STOP_MULTIPLE = 1.5
+ATR_TARGET_MULTIPLE = 3.0
+
+# Bornes du RSI pour le déclencheur de la stratégie « tendance + momentum ».
+RSI_OVERBOUGHT = 70.0
+RSI_OVERSOLD = 30.0
+RSI_MIDLINE = 50.0
+
+# Nombre de clôtures récentes transmises au LLM pour situer la dernière bougie.
+LLM_RECENT_CLOSES = 10
+# Graine fixe : avec temperature=0, la même entrée produit le même texte.
+OLLAMA_SEED = 42

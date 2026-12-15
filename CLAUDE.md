@@ -7,12 +7,13 @@ Ce fichier donne le contexte du projet à Claude Code.
 Un tableau de bord Streamlit d'**analyse technique** :
 1. il télécharge les bougies OHLCV depuis Yahoo Finance (`yfinance`) ;
 2. il calcule les indicateurs EMA 20/50/200, RSI 14, MACD 12/26/9 et Bollinger 20/2 (`pandas-ta`) ;
-3. il affiche un graphique (`plotly`) ;
-4. il demande un commentaire à un LLM local, Mistral, via Ollama.
+3. il calcule un signal ACHAT/VENTE/ATTENTE déterministe, avec stop et objectif ATR, et une synthèse multi-timeframe (`signals/`) ;
+4. il affiche un graphique (`plotly`) ;
+5. il demande à un LLM local, Mistral via Ollama, d'expliquer ce signal (sortie JSON, `temperature=0`, rejet si le signal diffère).
 
 **Ce n'est pas un bot de trading.** Le projet ne contient aucune exécution d'ordres, aucun courtier, aucun backtest et aucune gestion du risque.
 
-`app.py` ne contient que l'interface Streamlit, exécutée au niveau du module : importer `app.py` lance donc l'interface. La logique testable est dans le paquet `trading_analyzer/` (`config`, `data/`, `indicators`, `llm/`), sans aucun appel `st.*`. Les tests sont dans `tests/`.
+`app.py` ne contient que l'interface Streamlit, exécutée au niveau du module : importer `app.py` lance donc l'interface. La logique testable est dans le paquet `trading_analyzer/` (`config`, `data/`, `indicators`, `signals/`, `llm/`), sans aucun appel `st.*`. Les tests sont dans `tests/`.
 
 L'audit complet et le plan de correction se trouvent dans [docs/AUDIT_2026-12-14.md](docs/AUDIT_2026-12-14.md). Consulte-le avant toute modification d'envergure.
 
@@ -39,7 +40,7 @@ Les tests d'interface utilisent `streamlit.testing.v1.AppTest` (voir `tests/test
   - un identifiant d'ordre idempotent ;
   - un accord explicite de l'utilisateur.
 - **Aucun secret dans le code.** Les clés d'API passent par des variables d'environnement ou par `.streamlit/secrets.toml`, deux emplacements déjà ignorés par git.
-- **Le LLM explique, il ne décide pas.** Tout signal ACHAT/VENTE/ATTENTE doit à terme être calculé de façon déterministe en Python. Le LLM reçoit ces faits et rédige une explication avec `temperature=0` et une sortie JSON structurée.
+- **Le LLM explique, il ne décide pas.** Tout signal ACHAT/VENTE/ATTENTE est calculé de façon déterministe en Python (`trading_analyzer.signals`). Le LLM reçoit ces faits et rédige une explication avec `temperature=0` et une sortie JSON structurée.
 - **Ne jamais présenter une erreur comme une analyse.** Une indisponibilité d'Ollama ou de Yahoo doit s'afficher comme une erreur ou un avertissement.
 - **Calculer les signaux sur des bougies clôturées.** La dernière bougie renvoyée par yfinance est souvent en cours de formation.
 - **Garder `import pandas_ta as ta`.** ruff le signale comme inutilisé, mais il est nécessaire : il enregistre l'accesseur `df.ta`. Ajoute `# noqa: F401` plutôt que de le supprimer.

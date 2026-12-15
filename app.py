@@ -12,10 +12,19 @@ import plotly.graph_objects as go
 import streamlit as st
 from plotly.subplots import make_subplots
 
-from trading_analyzer.config import ASSETS, DATA_CACHE_TTL, MULTI_TIMEFRAMES, OLLAMA_MODEL, TIMEFRAMES
+from trading_analyzer.config import (
+    ASSETS,
+    ATR_STOP_MULTIPLE,
+    ATR_TARGET_MULTIPLE,
+    DATA_CACHE_TTL,
+    MULTI_TIMEFRAMES,
+    OLLAMA_MODEL,
+    TIMEFRAMES,
+)
 from trading_analyzer.data import DataError, MarketData, display_window, fetch_ohlcv
 from trading_analyzer.indicators import add_indicators, find_column, missing_indicators
-from trading_analyzer.llm import LLMUnavailableError, build_data_summary, generate_ai_analysis
+from trading_analyzer.llm import Explanation, LLMUnavailableError, build_facts, explain_signal
+from trading_analyzer.signals import Signal, evaluate_signal, synthesize
 
 st.set_page_config(page_title="Trading AI Analyzer", layout="wide", initial_sidebar_state="expanded")
 
@@ -24,6 +33,8 @@ logger = logging.getLogger(__name__)
 
 MODE_MULTI = "Multi-Timeframe (1D, 4H, 15m)"
 MODE_SINGLE = "Timeframe Unique"
+
+SIGNAL_ICONS = {"ACHAT": "🟢", "VENTE": "🔴", "ATTENTE": "⚪"}
 
 
 @st.cache_data(ttl=DATA_CACHE_TTL, show_spinner=False)
@@ -76,8 +87,8 @@ def plot_chart(df: pd.DataFrame, title: str) -> go.Figure:
 # ====================
 # ANALYSE
 # ====================
-def analyze_timeframe(symbol: str, tf: str) -> dict[str, Any]:
-    """Télécharge, calcule les indicateurs et demande le commentaire du LLM pour une unité de temps."""
+def analyze_timeframe(symbol: str, asset_name: str, tf: str) -> dict[str, Any]:
+    """Télécharge, calcule indicateurs et signal, puis demande au LLM de l'expliquer."""
     with st.status(f"Analyse {tf} en cours...", expanded=True) as status:
         try:
             market = fetch_market_data(symbol, tf)
@@ -86,20 +97,63 @@ def analyze_timeframe(symbol: str, tf: str) -> dict[str, Any]:
             return {"data_error": str(e)}
 
         df = add_indicators(market.bars)
+        # Le signal est calculé en Python, de façon déterministe ; le LLM ne fait que l'expliquer.
+        signal = evaluate_signal(df)
+        facts = build_facts(df, signal, asset_name=asset_name, symbol=symbol, interval=tf)
+        explanation: Explanation | None
         try:
-            analysis, llm_error = generate_ai_analysis(build_data_summary(df), tf), None
+            explanation, llm_error = explain_signal(facts, signal), None
             status.update(label=f"Analyse {tf} terminée !", state="complete")
         except LLMUnavailableError as e:
-            # Mode dégradé : les indicateurs restent affichés, sans analyse IA.
-            analysis, llm_error = None, str(e)
-            status.update(label=f"{tf} : indicateurs calculés, analyse IA indisponible", state="error")
-        return {"market": market, "df": df, "analysis": analysis, "llm_error": llm_error}
+            # Mode dégradé : signal et indicateurs restent affichés, sans explication IA.
+            explanation, llm_error = None, str(e)
+            status.update(label=f"{tf} : signal calculé, explication IA indisponible", state="error")
+        return {"market": market, "df": df, "signal": signal, "explanation": explanation, "llm_error": llm_error}
 
 
 def format_bar_time(ts: pd.Timestamp, tf: str) -> str:
     """Date seule en 1d (index naïf de yfinance), sinon date, heure et fuseau."""
     ts = pd.Timestamp(ts)
     return f"{ts:%Y-%m-%d}" if tf == "1d" else f"{ts:%Y-%m-%d %H:%M %Z}".strip()
+
+
+def render_signal(signal: Signal) -> None:
+    """Signal calculé, niveaux de risque et règles évaluées."""
+    st.subheader(f"{SIGNAL_ICONS[signal.direction]} Signal calculé : {signal.direction}")
+    st.caption(f"Stratégie : {signal.strategy} · règles fixes, sur la dernière bougie clôturée.")
+    if signal.risk is not None:
+        risk = signal.risk
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Référence (clôture)", f"{risk.entry:.5f}")
+        c2.metric("Stop", f"{risk.stop:.5f}")
+        c3.metric("Objectif", f"{risk.target:.5f}")
+        c4.metric("Gain / risque", f"{risk.risk_reward:.2f}")
+        multiples = f"{ATR_STOP_MULTIPLE:g} et {ATR_TARGET_MULTIPLE:g}".replace(".", ",")
+        st.caption(f"Stop et objectif à {multiples} ATR 14 (ATR = {risk.atr:.5f}), hors spread et commissions.")
+    if signal.missing:
+        st.warning(f"Signal non évaluable, indicateurs indisponibles : {', '.join(signal.missing)}.", icon="⚠️")
+    if signal.conditions:
+        with st.expander("Règles évaluées"):
+            for c in signal.conditions:
+                st.markdown(f"{'✅' if c.met else '❌'} {c.label}")
+
+
+def render_explanation(res: dict[str, Any]) -> None:
+    st.subheader("🤖 Explication IA")
+    explanation: Explanation | None = res["explanation"]
+    if explanation is None:
+        st.warning(
+            f"Explication IA indisponible : le modèle '{OLLAMA_MODEL}' n'a pas répondu.\n\n"
+            f"Détail : `{res['llm_error']}`\n\n"
+            "Le signal ci-dessus est calculé sans le LLM et reste valable.",
+            icon="⚠️",
+        )
+        return
+    if explanation.source == "gabarit":
+        st.warning(
+            f"Réponse du modèle rejetée ({explanation.rejection}). Explication générée par gabarit.", icon="⚠️"
+        )
+    st.markdown(explanation.text)
 
 
 def render_timeframe(tf: str, res: dict[str, Any], asset_name: str) -> None:
@@ -117,24 +171,30 @@ def render_timeframe(tf: str, res: dict[str, Any], asset_name: str) -> None:
     if missing := missing_indicators(df):
         st.warning(f"Indicateurs indisponibles : {', '.join(missing)}.", icon="⚠️")
 
+    render_signal(res["signal"])
+
     st.subheader(f"Graphique {tf}")
     st.plotly_chart(plot_chart(display_window(df, tf), asset_name), width="stretch")
 
     col1, col2 = st.columns([1, 1])
     with col1:
-        st.subheader("🤖 Analyse IA")
-        if res["analysis"] is not None:
-            st.markdown(res["analysis"])
-        else:
-            st.warning(
-                f"Analyse IA indisponible : le modèle '{OLLAMA_MODEL}' n'a pas répondu.\n\n"
-                f"Détail : `{res['llm_error']}`\n\n"
-                "Seuls le graphique et les indicateurs sont affichés.",
-                icon="⚠️",
-            )
+        render_explanation(res)
     with col2:
         st.subheader("📄 Données techniques")
         st.dataframe(df.tail(10), width="stretch")
+
+
+def render_synthesis(results: dict[str, dict[str, Any]]) -> None:
+    """Synthèse multi-timeframe déterministe : biais de fond, confirmation, conflit."""
+    signals = {tf: res["signal"] for tf, res in results.items() if "signal" in res}
+    synthesis = synthesize(signals, list(results))
+    st.subheader(f"{SIGNAL_ICONS[synthesis.direction]} Synthèse multi-timeframe : {synthesis.direction}")
+    summary = " · ".join(f"{tf} : {s.direction}" for tf, s in signals.items())
+    message = f"**{synthesis.status.capitalize()}** — {synthesis.explanation}" + (f"\n\n{summary}" if summary else "")
+    if synthesis.status == "conflit":
+        st.warning(message, icon="⚠️")
+    else:
+        st.info(message, icon="🧭")
 
 
 # ====================
@@ -144,9 +204,9 @@ st.title("📊 Trading AI Analyzer PRO")
 
 st.warning(
     "**Outil éducatif — pas un conseil en investissement.** "
-    "Le signal ACHAT / VENTE / ATTENTE est rédigé par un modèle de langage à partir des indicateurs "
-    "de la dernière bougie clôturée : il n'est ni déterministe, ni vérifié, ni backtesté. "
-    "Ne prenez aucune décision de trading sur cette seule base.",
+    "Le signal ACHAT / VENTE / ATTENTE est calculé par des règles fixes sur la dernière bougie clôturée ; "
+    "le modèle de langage ne fait que l'expliquer. Ces règles n'ont **pas été backtestées** : "
+    "rien ne montre qu'elles battent le hasard. Ne prenez aucune décision de trading sur cette seule base.",
     icon="⚠️",
 )
 
@@ -166,7 +226,8 @@ with st.sidebar:
     st.divider()
     st.markdown("""
     ### ℹ️ À propos
-    Cet outil utilise **yfinance** pour les données et **Ollama (Mistral)** pour commenter les indicateurs.
+    Cet outil utilise **yfinance** pour les données, des **règles fixes** pour le signal
+    et **Ollama (Mistral)** pour l'expliquer.
     """)
 
 if st.button("🚀 Lancer l'analyse", type="primary", width="stretch"):
@@ -176,7 +237,7 @@ if st.button("🚀 Lancer l'analyse", type="primary", width="stretch"):
         "asset_name": asset_name,
         "symbol": symbol,
         "run_at": pd.Timestamp.now(tz="UTC"),
-        "results": {tf: analyze_timeframe(symbol, tf) for tf in tfs},
+        "results": {tf: analyze_timeframe(symbol, asset_name, tf) for tf in tfs},
     }
 
 if stored := st.session_state.get("analysis"):
@@ -188,6 +249,8 @@ if stored := st.session_state.get("analysis"):
         )
     st.caption(f"Analyse de {stored['asset_name']} lancée le {stored['run_at']:%Y-%m-%d %H:%M} UTC.")
     results: dict[str, dict[str, Any]] = stored["results"]
+    if len(results) > 1:
+        render_synthesis(results)
     tabs = st.tabs([f"Analyse {tf}" for tf in results])
     for tab, (tf, res) in zip(tabs, results.items(), strict=True):
         with tab:
@@ -196,5 +259,5 @@ if stored := st.session_state.get("analysis"):
 st.markdown("---")
 st.caption(
     "Données Yahoo Finance via yfinance (non officielles, éventuellement différées). "
-    "Analyse générée localement par Mistral (Ollama). Pas un conseil en investissement."
+    "Signal calculé par règles fixes, expliqué localement par Mistral (Ollama). Pas un conseil en investissement."
 )

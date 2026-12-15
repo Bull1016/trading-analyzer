@@ -12,8 +12,11 @@ EXPECTED_INDICATORS: dict[str, str] = {
     "RSI 14": "RSI_14",
     "MACD": "MACD_12_26_9",
     "MACD Signal": "MACDs_12_26_9",
+    "MACD Histogramme": "MACDh_12_26_9",
     "Bollinger haute": "BBU_",
     "Bollinger basse": "BBL_",
+    "Bollinger médiane": "BBM_",
+    "ATR 14": "ATRr_14",
 }
 
 
@@ -23,7 +26,7 @@ def find_column(df: pd.DataFrame, prefix: str) -> str | None:
 
 
 def add_indicators(df: pd.DataFrame) -> pd.DataFrame:
-    """Renvoie une copie de `df` enrichie des EMA 20/50/200, RSI 14, MACD 12/26/9 et Bollinger 20/2.
+    """Renvoie une copie de `df` enrichie des EMA 20/50/200, RSI 14, MACD 12/26/9, Bollinger 20/2 et ATR 14.
 
     Un indicateur dont l'historique est insuffisant est absent ou vaut NaN :
     utiliser `missing_indicators` pour le savoir.
@@ -35,6 +38,7 @@ def add_indicators(df: pd.DataFrame) -> pd.DataFrame:
     out.ta.rsi(length=14, append=True)
     out.ta.macd(fast=12, slow=26, signal=9, append=True)
     out.ta.bbands(length=20, std=2, append=True)
+    out.ta.atr(length=14, append=True)  # colonne ATRr_14 (moyenne de Wilder)
     return out
 
 

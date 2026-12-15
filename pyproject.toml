@@ -17,6 +17,7 @@ dependencies = [
     "plotly>=6,<7",
     "ollama>=0.6,<1",
     "httpx>=0.27,<1",  # importé directement par app.py (erreurs réseau d'Ollama)
+    "pydantic>=2.7,<3",  # schéma JSON imposé au LLM (déjà requis par ollama)
     "numpy>=2.2.6,<3",
 ]
 

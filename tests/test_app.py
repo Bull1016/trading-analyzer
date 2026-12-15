@@ -1,5 +1,7 @@
 """Tests de l'interface avec AppTest : Yahoo et Ollama sont simulés, aucun appel réseau."""
 
+import json
+import re
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -16,7 +18,7 @@ from trading_analyzer.data import yahoo
 from trading_analyzer.llm import client as llm_client
 
 APP_PATH = str(Path(__file__).resolve().parent.parent / "app.py")
-ANALYSIS_TEXT = "Analyse simulée. Signal : ATTENTE"
+ANALYSIS_TEXT = "Explication simulée du signal."
 
 
 class FakeYahoo:
@@ -37,13 +39,18 @@ class FakeYahoo:
 
 
 class FakeOllama:
-    def __init__(self, error: Exception | None = None) -> None:
-        self.error = error
+    """Recopie le signal calculé lu dans le prompt, ou répond `forced_signal` s'il est donné."""
 
-    def generate(self, model: str = "", prompt: str = "") -> dict[str, str]:
+    def __init__(self, error: Exception | None = None, forced_signal: str | None = None) -> None:
+        self.error, self.forced_signal = error, forced_signal
+
+    def generate(self, model: str = "", prompt: str = "", *, format: Any = None, options: Any = None) -> dict[str, str]:
         if self.error is not None:
             raise self.error
-        return {"response": ANALYSIS_TEXT}
+        match = re.search(r'"signal_calcule": "(\w+)"', prompt)
+        assert match is not None
+        signal = self.forced_signal or match.group(1)
+        return {"response": json.dumps({"signal": signal, "explication": ANALYSIS_TEXT})}
 
 
 @pytest.fixture(autouse=True)
@@ -74,6 +81,8 @@ def test_multi_timeframe_creates_three_tabs(monkeypatch: pytest.MonkeyPatch) -> 
 
     assert [t.label for t in at.tabs] == ["Analyse 1d", "Analyse 4h", "Analyse 15m"]
     assert any(ANALYSIS_TEXT in m.value for m in at.markdown)
+    assert sum("Signal calculé" in h.value for h in at.subheader) == 3
+    assert any("Synthèse multi-timeframe" in h.value for h in at.subheader)
     assert [i for _, i in yahoo_fake.calls] == ["1d", "4h", "15m"]
 
 
@@ -110,6 +119,25 @@ def test_llm_error_is_a_warning_not_an_analysis(monkeypatch: pytest.MonkeyPatch)
     at = _run_app(monkeypatch, FakeYahoo(), FakeOllama(error=error))
     _click_analyze(at)
 
-    assert any("Analyse IA indisponible" in w.value for w in at.warning)
+    assert any("Explication IA indisponible" in w.value for w in at.warning)
+    assert sum("Signal calculé" in h.value for h in at.subheader) == 3, "le signal reste affiché sans LLM"
     assert not any(ANALYSIS_TEXT in m.value for m in at.markdown)
     assert not any("more system memory" in m.value for m in at.markdown)
+
+
+def test_llm_contradicting_the_signal_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Les bougies simulées ne produisent jamais un signal égal à « INCONNU ».
+    at = _run_app(monkeypatch, FakeYahoo(), FakeOllama(forced_signal="INCONNU"))
+    _click_analyze(at)
+
+    assert any("Réponse du modèle rejetée" in w.value for w in at.warning)
+    assert not any(ANALYSIS_TEXT in m.value for m in at.markdown)
+
+
+def test_single_timeframe_has_no_synthesis(monkeypatch: pytest.MonkeyPatch) -> None:
+    at = _run_app(monkeypatch, FakeYahoo(), FakeOllama())
+    at.radio[0].set_value(at.radio[0].options[1]).run()
+    _click_analyze(at)
+
+    assert len(at.tabs) == 1
+    assert not any("Synthèse multi-timeframe" in h.value for h in at.subheader)

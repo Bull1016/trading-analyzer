@@ -1,12 +1,21 @@
-"""Commentaire des indicateurs par un LLM local."""
+"""Explication des signaux par un LLM local."""
 
-from trading_analyzer.llm.client import LLMClient, LLMUnavailableError, generate_ai_analysis
-from trading_analyzer.llm.prompts import build_data_summary, build_prompt
+from trading_analyzer.llm.client import (
+    Explanation,
+    LLMClient,
+    LLMExplanation,
+    LLMUnavailableError,
+    explain_signal,
+)
+from trading_analyzer.llm.prompts import build_facts, build_prompt, fallback_explanation
 
 __all__ = [
+    "Explanation",
     "LLMClient",
+    "LLMExplanation",
     "LLMUnavailableError",
-    "build_data_summary",
+    "build_facts",
     "build_prompt",
-    "generate_ai_analysis",
+    "explain_signal",
+    "fallback_explanation",
 ]
